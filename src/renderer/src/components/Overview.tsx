@@ -1,0 +1,400 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { HostConfig, MoonlightStatus, SystemStats } from '../../../shared/types'
+import type { MoonlightState } from '../../../shared/api'
+import { api, errMsg, formatBytes, formatDuration } from '../api'
+import { useApp } from '../context'
+import { AsyncButton, Bar, Icon, Spinner, useUi } from './ui'
+import { useDiscoveryActions } from './DiscoveryBar'
+
+function usePolling(fn: () => Promise<void>, ms: number, enabled: boolean): void {
+  const fnRef = useRef(fn)
+  fnRef.current = fn
+  useEffect(() => {
+    if (!enabled) return
+    let stop = false
+    let timer: ReturnType<typeof setTimeout>
+    const tick = async (): Promise<void> => {
+      if (!document.hidden) await fnRef.current().catch(() => {})
+      if (!stop) timer = setTimeout(tick, ms)
+    }
+    void tick()
+    return () => {
+      stop = true
+      clearTimeout(timer)
+    }
+  }, [ms, enabled])
+}
+
+export function Overview({ host, visible }: { host: HostConfig; visible: boolean }) {
+  const { probes, openTerminal } = useApp()
+  const [stats, setStats] = useState<SystemStats | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const online = probes[host.id]?.ssh != null || !!host.jumpHostId
+  // IP 上现在是别的机器：不再反复去连它（顶部横幅会说明情况）
+  const mismatch = probes[host.id]?.identity === 'mismatch'
+
+  const load = useCallback(async () => {
+    try {
+      const s = await api.monitor.stats(host.id)
+      setStats(s)
+      setError(null)
+    } catch (e) {
+      setError(errMsg(e))
+    } finally {
+      setLoading(false)
+    }
+  }, [host.id])
+
+  usePolling(load, 4000, visible && online && !mismatch)
+
+  // 地址变了（找到了新 IP）：立即重新读取，不保留旧地址的报错
+  const addrRef = useRef(host.host)
+  useEffect(() => {
+    if (addrRef.current === host.host) return
+    addrRef.current = host.host
+    setError(null)
+    if (visible) void load()
+  }, [host.host, visible, load])
+
+  useEffect(() => {
+    if (!online && probes[host.id]) setLoading(false)
+  }, [online, probes, host.id])
+
+  return (
+    <div className="panel scroll" style={{ display: visible ? undefined : 'none' }}>
+      {!online && probes[host.id] && <OfflineCard host={host} />}
+      {online && !mismatch && error && (
+        <div className="card error-card">
+          <div className="card-title">
+            <Icon name="info" /> 无法读取服务器状态
+          </div>
+          <div className="muted pre">{error}</div>
+          <div className="row">
+            <AsyncButton onClick={load}>重试</AsyncButton>
+            <button className="btn" onClick={() => openTerminal({ hostId: host.id })}>
+              打开终端看看
+            </button>
+          </div>
+        </div>
+      )}
+      {loading && online && !stats && (
+        <div className="card">
+          <Spinner /> 正在连接 {host.host}…
+        </div>
+      )}
+      <div className="grid-2">
+        {host.moonlight.enabled && <MoonlightCard host={host} />}
+        {stats && <SystemCard stats={stats} />}
+      </div>
+      {stats && stats.gpus.length > 0 && <GpuCard stats={stats} />}
+      {stats && stats.disks.length > 0 && (
+        <div className="card">
+          <div className="card-title">磁盘</div>
+          <div className="disk-list">
+            {stats.disks.map((d) => (
+              <div key={d.mount} className="disk">
+                <div className="disk-head">
+                  <span className="mono">{d.mount}</span>
+                  <span className="muted">
+                    {formatBytes(d.used)} / {formatBytes(d.size)}（剩余 {formatBytes(d.size - d.used)}）
+                  </span>
+                </div>
+                <Bar value={d.used} max={d.size} warn={80} danger={92} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function OfflineCard({ host }: { host: HostConfig }) {
+  const { toast } = useUi()
+  const { refreshProbes, discovery } = useApp()
+  const disc = useDiscoveryActions(host)
+  const scanning = discovery[host.id]?.status === 'scanning'
+  return (
+    <div className="card offline-card">
+      <div className="card-title">
+        <span className="status-dot off" /> 连不上 {host.host}:{host.port}
+      </div>
+      <ul className="muted tips">
+        <li>
+          服务器可能还没开机，或者 IP 变了（校园网 DHCP 可能会重新分配地址）。
+          {disc.disabledReason
+            ? disc.disabledReason
+            : host.autoDiscover === false
+              ? '可以点「查找新 IP」按主机指纹找回它'
+              : '连不上半分钟后会自动按主机指纹在网段里查找'}
+        </li>
+        <li>确认本机也连在校园网上；在校外需要先连学校 VPN，或者设置跳板机</li>
+        {!host.mac && <li>在主机设置 → 高级里填写 MAC 地址，可以尝试网络唤醒</li>}
+      </ul>
+      <div className="row">
+        <AsyncButton onClick={async () => refreshProbes()}>
+          <Icon name="refresh" /> 重新检测
+        </AsyncButton>
+        {host.mac && (
+          <AsyncButton className="primary" onClick={() => api.net.wake(host.id).then((m) => toast(m, 'ok'))}>
+            <Icon name="power" /> 发送唤醒包
+          </AsyncButton>
+        )}
+        {!disc.disabledReason && (
+          <>
+            <AsyncButton onClick={disc.start} disabled={scanning}>
+              <Icon name="search" /> 查找新 IP
+            </AsyncButton>
+            <AsyncButton className="ghost" onClick={disc.custom} disabled={scanning}>
+              指定范围…
+            </AsyncButton>
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function SystemCard({ stats }: { stats: SystemStats }) {
+  const memUsed = stats.memTotal - stats.memAvailable
+  return (
+    <div className="card">
+      <div className="card-title">
+        系统 <span className="muted small">{stats.hostname}</span>
+      </div>
+      <div className="kv">
+        <span>系统</span>
+        <span>
+          {stats.os} <span className="muted">({stats.kernel})</span>
+        </span>
+        <span>已运行</span>
+        <span>{formatDuration(stats.uptimeSec)}</span>
+        <span>登录会话</span>
+        <span>{stats.loggedInUsers}</span>
+      </div>
+      <div className="metric">
+        <div className="metric-head">
+          <span>CPU · {stats.cpuCount} 核</span>
+          <span className="muted">
+            {stats.cpuPercent == null ? '采样中' : `${stats.cpuPercent.toFixed(0)}%`} · 负载 {stats.load.map((l) => l.toFixed(2)).join(' ')}
+          </span>
+        </div>
+        <Bar value={stats.cpuPercent ?? 0} />
+      </div>
+      <div className="metric">
+        <div className="metric-head">
+          <span>内存</span>
+          <span className="muted">
+            {formatBytes(memUsed)} / {formatBytes(stats.memTotal)}
+          </span>
+        </div>
+        <Bar value={memUsed} max={stats.memTotal} />
+      </div>
+      {stats.swapTotal > 0 && (
+        <div className="metric">
+          <div className="metric-head">
+            <span>Swap</span>
+            <span className="muted">
+              {formatBytes(stats.swapTotal - stats.swapFree)} / {formatBytes(stats.swapTotal)}
+            </span>
+          </div>
+          <Bar value={stats.swapTotal - stats.swapFree} max={stats.swapTotal} warn={30} danger={70} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function GpuCard({ stats }: { stats: SystemStats }) {
+  return (
+    <div className="card">
+      <div className="card-title">GPU</div>
+      <div className="gpu-grid">
+        {stats.gpus.map((g) => (
+          <div key={g.uuid} className="gpu">
+            <div className="gpu-name">
+              <span className="mono">#{g.index}</span> {g.name}
+              <span className="muted small">
+                {' '}
+                {g.temp}°C{g.power != null ? ` · ${g.power.toFixed(0)} W` : ''}
+              </span>
+            </div>
+            <div className="metric-head">
+              <span>利用率</span>
+              <span className="muted">{g.util}%</span>
+            </div>
+            <Bar value={g.util} />
+            <div className="metric-head">
+              <span>显存</span>
+              <span className="muted">
+                {(g.memUsed / 1024).toFixed(1)} / {(g.memTotal / 1024).toFixed(1)} GB
+              </span>
+            </div>
+            <Bar value={g.memUsed} max={g.memTotal} />
+          </div>
+        ))}
+      </div>
+      {stats.gpuProcs.length > 0 && (
+        <table className="table compact">
+          <thead>
+            <tr>
+              <th>GPU</th>
+              <th>PID</th>
+              <th>用户</th>
+              <th>容器</th>
+              <th>显存</th>
+              <th>命令</th>
+            </tr>
+          </thead>
+          <tbody>
+            {stats.gpuProcs.map((p) => (
+              <tr key={p.pid}>
+                <td>{p.gpuIndex ?? '-'}</td>
+                <td className="mono">{p.pid}</td>
+                <td>{p.user}</td>
+                <td>{p.containerName ?? (p.container ? p.container : <span className="muted">宿主机</span>)}</td>
+                <td>{p.memUsed} MB</td>
+                <td className="mono ellipsis" title={p.command}>
+                  {p.command}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  )
+}
+
+function MoonlightCard({ host }: { host: HostConfig }) {
+  const { toast, confirm } = useUi()
+  const { probes } = useApp()
+  const [ml, setMl] = useState<MoonlightStatus | null>(null)
+  const [apps, setApps] = useState<string[]>([])
+  const [app, setApp] = useState(host.moonlight.app || 'Desktop')
+  const [running, setRunning] = useState(false)
+  const [lastError, setLastError] = useState<string | null>(null)
+  const [pin, setPin] = useState<string | null>(null)
+  const sunshineUp = probes[host.id]?.sunshine != null
+
+  useEffect(() => {
+    void api.moonlight.status().then(setMl)
+    const off1 = api.moonlight.onState((s: MoonlightState) => {
+      if (s.hostId !== host.id) return
+      setRunning(s.running)
+      if (s.error) setLastError(s.error)
+    })
+    const off2 = api.moonlight.onPaired((s) => {
+      if (s.hostId !== host.id) return
+      setPin(null)
+      toast(s.ok ? 'Moonlight 配对成功' : 'Moonlight 配对未完成', s.ok ? 'ok' : 'error')
+    })
+    return () => {
+      off1()
+      off2()
+    }
+  }, [host.id, toast])
+
+  useEffect(() => setApp(host.moonlight.app || 'Desktop'), [host.moonlight.app])
+
+  const loadApps = async (): Promise<void> => {
+    if (host.sunshine.username && host.sunshine.hasPassword) {
+      setApps(await api.moonlight.sunshineApps(host.id))
+    } else {
+      const r = await api.moonlight.listApps(host.id)
+      if (!r.paired) throw new Error('这台电脑还没有和服务器配对，请先点「配对」')
+      setApps(r.apps)
+    }
+  }
+
+  const pair = async (): Promise<void> => {
+    setLastError(null)
+    const r = await api.moonlight.pair(host.id)
+    if (r.manualPin) {
+      setPin(r.manualPin)
+      return
+    }
+    toast(r.message, r.ok ? 'ok' : 'error')
+    if (!r.ok) setLastError(r.message)
+  }
+
+  const restart = async (): Promise<void> => {
+    if (!(await confirm('重启服务器上的 Sunshine？正在进行的串流会断开。'))) return
+    toast(await api.moonlight.restartSunshine(host.id), 'ok')
+  }
+
+  return (
+    <div className="card">
+      <div className="card-title">
+        <Icon name="monitor" /> Moonlight 远程桌面
+        {running && <span className="pill ok">串流中</span>}
+      </div>
+      {ml && !ml.found && (
+        <div className="notice warn">
+          {ml.hint}
+          <div className="row">
+            <AsyncButton onClick={() => api.sys.openExternal('https://github.com/moonlight-stream/moonlight-qt/releases')}>
+              <Icon name="link" /> 下载 Moonlight
+            </AsyncButton>
+            <AsyncButton onClick={() => api.settings.chooseMoonlight().then(() => api.moonlight.status().then(setMl))}>手动指定路径…</AsyncButton>
+          </div>
+        </div>
+      )}
+      <div className="row">
+        <select className="input flex1" value={app} onChange={(e) => setApp(e.target.value)}>
+          {[...new Set([app, ...apps])].map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
+        </select>
+        <AsyncButton onClick={loadApps} title="读取服务器上 Sunshine 配置的应用">
+          <Icon name="refresh" />
+        </AsyncButton>
+        <AsyncButton
+          className="primary alt"
+          disabled={ml?.found === false}
+          onClick={async () => {
+            setLastError(null)
+            await api.moonlight.stream(host.id, app)
+            toast('正在启动 Moonlight…', 'ok')
+          }}
+        >
+          <Icon name="play" /> 开始串流
+        </AsyncButton>
+      </div>
+      <div className="muted small">
+        {host.moonlight.resolution || '默认分辨率'} · {host.moonlight.fps ? `${host.moonlight.fps} FPS` : '默认帧率'} ·{' '}
+        {host.moonlight.bitrate ? `${(host.moonlight.bitrate / 1000).toFixed(0)} Mbps` : '自动码率'} · 串流地址 {host.moonlight.host || host.host}
+        {!sunshineUp && probes[host.id] && <span className="warn-text"> · 47989 端口无响应，Sunshine 可能没运行</span>}
+      </div>
+      {pin && (
+        <div className="notice">
+          Moonlight 正在等待配对。因为没有填写 Sunshine 账号，请在 Sunshine 网页的 <b>PIN</b> 页面输入：
+          <div className="pin">{pin}</div>
+          <AsyncButton onClick={() => api.forward.openSunshineWeb(host.id)}>
+            <Icon name="link" /> 打开 Sunshine 网页（经 SSH 隧道）
+          </AsyncButton>
+        </div>
+      )}
+      {lastError && (
+        <div className="notice error">
+          <div>Moonlight 很快就退出了，可能是这台电脑还没配对，或者 Sunshine 没有运行。最后的输出：</div>
+          <pre className="log">{lastError}</pre>
+        </div>
+      )}
+      <div className="row wrap">
+        <AsyncButton onClick={pair} disabled={ml?.found === false} title="新电脑第一次使用时需要配对一次；填写了 Sunshine 账号可全自动完成">
+          <Icon name="key" /> 配对这台电脑
+        </AsyncButton>
+        <AsyncButton onClick={restart}>
+          <Icon name="refresh" /> 重启 Sunshine
+        </AsyncButton>
+        <AsyncButton onClick={() => api.forward.openSunshineWeb(host.id)} title="通过 SSH 隧道打开服务器上的 Sunshine 管理页">
+          <Icon name="link" /> Sunshine 管理页
+        </AsyncButton>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,266 @@
+import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron'
+import type { HostConfig, LocalSettings, Snippet, TermOpenOptions, ComposeProject } from '../shared/types'
+import type { ComposeAction, ContainerAction } from '../shared/api'
+import { store } from './store'
+import * as ssh from './ssh'
+import * as docker from './docker'
+import * as monitor from './monitor'
+import * as sftp from './sftp'
+import * as fwd from './forward'
+import * as moon from './moonlight'
+import * as sunshine from './sunshine'
+import * as netTools from './net-tools'
+import * as keys from './keys'
+import * as sync from './sync'
+import * as integ from './integrations'
+import * as tmux from './tmux'
+import * as discovery from './discovery'
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Handler = (e: IpcMainInvokeEvent, ...args: any[]) => unknown
+
+function handle(channel: string, fn: Handler): void {
+  ipcMain.handle(channel, async (e, ...args) => {
+    try {
+      return { ok: true, data: await fn(e, ...args) }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      return { ok: false, error: message }
+    }
+  })
+}
+
+export function broadcast(channel: string, ...args: unknown[]): void {
+  for (const w of BrowserWindow.getAllWindows()) if (!w.webContents.isDestroyed()) w.webContents.send(channel, ...args)
+}
+
+function win(e: IpcMainInvokeEvent): BrowserWindow | undefined {
+  return BrowserWindow.fromWebContents(e.sender) ?? undefined
+}
+
+async function openDialog(e: IpcMainInvokeEvent, opts: OpenDialogOptions): Promise<string[] | null> {
+  const w = win(e)
+  const r = w ? await dialog.showOpenDialog(w, opts) : await dialog.showOpenDialog(opts)
+  return r.canceled || !r.filePaths.length ? null : r.filePaths
+}
+
+const autoStarted = new Set<string>()
+
+export function registerIpc(): void {
+  // ---- 配置 ----
+  handle('config:get', () => store.getPublic())
+  handle('config:saveHost', (_e, h: HostConfig) => {
+    const before = store.getFull().hosts.find((x) => x.id === h.id)
+    const saved = store.saveHost(h)
+    // 连接参数变了就断开旧连接
+    if (before && (before.host !== h.host || before.port !== h.port || before.username !== h.username || before.keyId !== h.keyId || before.auth !== h.auth || before.jumpHostId !== h.jumpHostId)) {
+      ssh.dropShared(h.id)
+    }
+    return saved
+  })
+  handle('config:deleteHost', (_e, id: string) => {
+    fwd.stopAllForHost(id)
+    ssh.dropShared(id)
+    store.deleteHost(id)
+  })
+  handle('config:reorderHosts', (_e, ids: string[]) => store.reorderHosts(ids))
+  handle('config:resetHostKey', (_e, id: string) => {
+    ssh.dropShared(id)
+    store.setHostKey(id, undefined, undefined)
+  })
+  handle('config:setGlobalSnippets', (_e, s: Snippet[]) => store.setGlobalSnippets(s))
+
+  // ---- 密钥 ----
+  handle('keys:generate', (_e, name: string) => keys.generateKey(name))
+  handle('keys:importFile', async (e, passphrase?: string) => {
+    const files = await openDialog(e, { title: '选择私钥文件', properties: ['openFile', 'showHiddenFiles'] })
+    return files ? keys.importKeyFile(files[0], passphrase) : null
+  })
+  handle('keys:importText', (_e, name: string, text: string, passphrase?: string) => keys.importKeyText(name, text, passphrase))
+  handle('keys:remove', (_e, id: string) => store.deleteKey(id))
+  handle('keys:deploy', async (_e, hostId: string, keyId: string, password: string) => {
+    const key = store.getKey(keyId)
+    if (!key) throw new Error('密钥不存在')
+    await ssh.deployPublicKey(hostId, key.publicKey, password)
+    store.patchHost(hostId, { auth: 'key', keyId })
+    ssh.dropShared(hostId)
+  })
+
+  // ---- 本机设置 ----
+  handle('settings:get', () => store.getSettings())
+  handle('settings:update', (_e, patch: Partial<LocalSettings>) => {
+    const { hasSyncPassword: _h, ...rest } = patch
+    const s = store.updateSettings(rest)
+    if ('autoSync' in patch) sync.startAutoSync()
+    return s
+  })
+  handle('settings:chooseMoonlight', async (e) => {
+    const files = await openDialog(e, {
+      title: '选择 Moonlight 程序',
+      properties: process.platform === 'darwin' ? ['openFile', 'treatPackageAsDirectory'] : ['openFile']
+    })
+    return files ? store.updateSettings({ moonlightPath: files[0] }) : store.getSettings()
+  })
+
+  // ---- 同步 ----
+  handle('sync:now', () => sync.syncNow())
+  handle('sync:chooseDir', async (e) => (await openDialog(e, { title: '选择同步目录（例如坚果云/OneDrive/iCloud 里的一个文件夹）', properties: ['openDirectory', 'createDirectory'] }))?.[0] ?? null)
+  handle('sync:inspectDir', (_e, dir: string) => sync.inspectDir(dir))
+  handle('sync:setup', (_e, dir: string, password: string) => sync.setupSync(dir, password))
+  handle('sync:disable', () => sync.disableSync())
+  handle('sync:exportFile', async (e, password: string) => {
+    if (!password || password.length < 6) throw new Error('导出密码至少 6 位')
+    const w = win(e)
+    const opts = { title: '导出配置', defaultPath: 'LabRemote-config.sync', filters: [{ name: 'LabRemote 配置', extensions: ['sync'] }] }
+    const r = w ? await dialog.showSaveDialog(w, opts) : await dialog.showSaveDialog(opts)
+    if (r.canceled || !r.filePath) return null
+    await sync.exportToFile(r.filePath, password)
+    return r.filePath
+  })
+  handle('sync:exportText', (_e, password: string) => {
+    if (!password || password.length < 6) throw new Error('导出密码至少 6 位')
+    return sync.exportToText(password)
+  })
+  handle('sync:importFile', async (e, password: string) => {
+    const files = await openDialog(e, { title: '选择配置文件', properties: ['openFile'], filters: [{ name: 'LabRemote 配置', extensions: ['sync', 'json', 'txt'] }] })
+    return files ? sync.importFrom({ kind: 'file', path: files[0] }, password, false) : null
+  })
+  handle('sync:importText', (_e, text: string, password: string) => sync.importFrom({ kind: 'text', text }, password, false))
+
+  // ---- SSH / 终端 ----
+  handle('ssh:test', async (_e, hostId: string) => {
+    const r = await ssh.exec(hostId, 'echo "$(whoami)@$(hostname)"; uname -srm', { timeoutMs: 15000 })
+    return r.stdout.trim()
+  })
+  handle('ssh:exec', (_e, hostId: string, command: string) => ssh.exec(hostId, command, { timeoutMs: 120000 }))
+  handle('ssh:disconnect', (_e, hostId: string) => {
+    fwd.stopAllForHost(hostId)
+    ssh.dropShared(hostId)
+  })
+  handle('term:open', (e, opts: TermOpenOptions) => tmux.openSmartTerminal(e.sender, opts))
+  ipcMain.on('term:write', (_e, id: string, data: string) => ssh.writeTerminal(id, data))
+  ipcMain.on('term:resize', (_e, id: string, cols: number, rows: number) => ssh.resizeTerminal(id, cols, rows))
+  ipcMain.on('term:close', (_e, id: string) => ssh.closeTerminal(id))
+
+  // ---- tmux 持久会话 ----
+  handle('tmux:list', (_e, hostId: string) => tmux.listSessions(hostId))
+  handle('tmux:kill', (_e, hostId: string, name: string) => tmux.killSession(hostId, name))
+  handle('tmux:rename', (_e, hostId: string, from: string, to: string) => tmux.renameSession(hostId, from, to))
+  handle('tmux:capture', (_e, hostId: string, name: string, lines?: number) => tmux.capture(hostId, name, lines))
+
+  // ---- Docker ----
+  handle('docker:containers', (_e, hostId: string) => docker.listContainers(hostId))
+  handle('docker:stats', (_e, hostId: string) => docker.containerStats(hostId))
+  handle('docker:images', (_e, hostId: string) => docker.listImages(hostId))
+  handle('docker:action', (_e, hostId: string, id: string, action: ContainerAction) => docker.containerAction(hostId, id, action))
+  handle('docker:removeImage', (_e, hostId: string, id: string) => docker.removeImage(hostId, id))
+  handle('docker:inspect', (_e, hostId: string, id: string) => docker.inspect(hostId, id))
+  handle('docker:composeList', (_e, hostId: string) => docker.composeList(hostId))
+  handle('docker:composeCommand', (_e, hostId: string, p: ComposeProject, a: ComposeAction) => docker.composeCommand(hostId, p, a))
+  handle('docker:logsCommand', (_e, hostId: string, id: string) => docker.logsCommand(hostId, id))
+  handle('docker:shellCommand', (_e, hostId: string, id: string, user?: string) => docker.shellCommand(hostId, id, user))
+  handle('docker:pullCommand', (_e, hostId: string, image: string) => docker.pullCommand(hostId, image))
+
+  // ---- 监控 ----
+  handle('monitor:stats', async (_e, hostId: string) => {
+    const s = await monitor.getStats(hostId)
+    if (!autoStarted.has(hostId)) {
+      autoStarted.add(hostId)
+      void fwd.autoStart(hostId)
+    }
+    return s
+  })
+
+  // ---- SFTP ----
+  handle('sftp:list', (_e, hostId: string, path: string) => sftp.list(hostId, path))
+  handle('sftp:mkdir', (_e, hostId: string, path: string) => sftp.mkdir(hostId, path))
+  handle('sftp:rename', (_e, hostId: string, from: string, to: string) => sftp.rename(hostId, from, to))
+  handle('sftp:remove', (_e, hostId: string, paths: string[]) => sftp.remove(hostId, paths))
+  handle('sftp:uploadDialog', async (e, hostId: string, remoteDir: string, folders: boolean) => {
+    const files = await openDialog(e, { title: folders ? '选择要上传的文件夹' : '选择要上传的文件', properties: [folders ? 'openDirectory' : 'openFile', 'multiSelections'] })
+    if (!files) return false
+    await sftp.upload(hostId, files, remoteDir)
+    return true
+  })
+  handle('sftp:uploadPaths', (_e, hostId: string, paths: string[], remoteDir: string) => sftp.upload(hostId, paths, remoteDir))
+  handle('sftp:downloadDialog', async (e, hostId: string, paths: string[]) => {
+    const dirs = await openDialog(e, { title: '选择保存位置', properties: ['openDirectory', 'createDirectory'] })
+    if (!dirs) return null
+    await sftp.download(hostId, paths, dirs[0])
+    return dirs[0]
+  })
+  handle('sftp:readText', (_e, hostId: string, path: string) => sftp.readText(hostId, path))
+  handle('sftp:writeText', (_e, hostId: string, path: string, content: string) => sftp.writeText(hostId, path, content))
+
+  // ---- 端口转发 ----
+  handle('forward:list', () => fwd.listActive())
+  handle('forward:start', (_e, hostId: string, id: string) => fwd.startById(hostId, id))
+  handle('forward:stop', (_e, hostId: string, id: string) => fwd.stopForward(hostId, id))
+  handle('forward:open', async (_e, hostId: string, id: string) => {
+    const fw = store.getHost(hostId).forwards.find((f) => f.id === id)
+    if (!fw) throw new Error('转发规则不存在')
+    const a = await fwd.startForward(hostId, fw)
+    const scheme = fw.scheme && fw.scheme !== 'none' ? fw.scheme : 'http'
+    await shell.openExternal(`${scheme}://127.0.0.1:${a.localPort}/`)
+  })
+  handle('forward:openSunshineWeb', async (_e, hostId: string) => {
+    const h = store.getHost(hostId)
+    const a = await fwd.startForward(hostId, {
+      id: '__sunshine',
+      name: 'Sunshine 管理页',
+      localPort: 0,
+      remoteHost: '127.0.0.1',
+      remotePort: h.sunshine.webPort || 47990,
+      scheme: 'https'
+    })
+    await shell.openExternal(`https://127.0.0.1:${a.localPort}/`)
+  })
+
+  // ---- Moonlight / Sunshine ----
+  handle('moonlight:status', () => moon.status())
+  handle('moonlight:stream', (_e, hostId: string, app?: string) => moon.stream(hostId, app))
+  handle('moonlight:pair', (_e, hostId: string) => moon.pair(hostId))
+  handle('moonlight:listApps', (_e, hostId: string) => moon.listApps(hostId))
+  handle('moonlight:sunshineApps', (_e, hostId: string) => sunshine.listSunshineApps(hostId))
+  handle('moonlight:restartSunshine', (_e, hostId: string) => moon.restartSunshine(hostId))
+
+  // ---- 网络 ----
+  handle('net:probe', (_e, ids: string[]) =>
+    Promise.all(ids.map((id) => netTools.probeHost(id).then(discovery.observe).catch(() => null))).then((r) => r.filter(Boolean))
+  )
+  handle('discovery:start', (_e, hostId: string, ranges?: string) => discovery.discover(hostId, { ranges, trigger: 'manual', reason: 'manual' }))
+  handle('discovery:cancel', (_e, hostId: string) => discovery.cancel(hostId))
+  handle('discovery:states', () => discovery.states())
+  handle('discovery:defaultRanges', (_e, hostId: string) => discovery.defaultRangeText(store.getHost(hostId)))
+  handle('net:wake', (_e, hostId: string) => netTools.wake(hostId))
+
+  // ---- 系统集成 ----
+  handle('sys:openExternal', (_e, url: string) => {
+    if (!/^(https?|vscode):\/\//.test(url)) throw new Error('不允许打开该链接')
+    return shell.openExternal(url)
+  })
+  handle('sys:writeSshConfig', () => integ.writeSshConfig())
+  handle('sys:sshCommand', (_e, hostId: string) => integ.sshCommand(hostId))
+  handle('sys:openSystemTerminal', (_e, hostId: string) => integ.openSystemTerminal(hostId))
+  handle('sys:openVSCode', (_e, hostId: string, path?: string) => integ.openVSCode(hostId, path))
+  handle('sys:copy', (_e, text: string) => clipboard.writeText(text))
+  handle('sys:info', () => integ.appInfo())
+  handle('sys:openDataDir', () => shell.openPath(store.dataDir).then(() => undefined))
+
+  // ---- 主进程 -> 界面 推送 ----
+  store.on('config-changed', () => broadcast('config:changed', store.getPublic()))
+  store.on('settings-changed', () => broadcast('settings:changed', store.getSettings()))
+  sync.syncEvents.on('status', (m: string) => broadcast('sync:status', m))
+  fwd.forwardEvents.on('changed', (l) => broadcast('forward:changed', l))
+  sftp.transferEvents.on('progress', (p) => broadcast('transfer:progress', p))
+  moon.moonlightEvents.on('state', (s) => broadcast('moonlight:state', s))
+  moon.moonlightEvents.on('paired', (s) => broadcast('moonlight:paired', s))
+  discovery.discoveryEvents.on('state', (s) => broadcast('discovery:state', s))
+  discovery.initDiscovery()
+  // 已经写入过 ~/.ssh/config 的话，主机地址等变化（包括从其他电脑同步过来的）自动更新那个区块，ssh lab 一直可用
+  let sshCfgTimer: ReturnType<typeof setTimeout> | null = null
+  store.on('config-changed', () => {
+    if (sshCfgTimer) clearTimeout(sshCfgTimer)
+    sshCfgTimer = setTimeout(() => void integ.refreshSshConfigIfManaged().catch((e) => console.error('更新 ~/.ssh/config 失败', e)), 1000)
+  })
+}

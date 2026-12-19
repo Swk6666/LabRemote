@@ -1,0 +1,147 @@
+import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from 'electron'
+import type { Api } from '../shared/api'
+
+type Result = { ok: true; data: unknown } | { ok: false; error: string }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const call = (channel: string) => async (...args: unknown[]): Promise<any> => {
+  const r = (await ipcRenderer.invoke(channel, ...args)) as Result
+  if (!r.ok) throw new Error(r.error)
+  return r.data
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const on = (channel: string) => (cb: (...args: any[]) => void) => {
+  const listener = (_e: IpcRendererEvent, ...args: unknown[]): void => cb(...args)
+  ipcRenderer.on(channel, listener)
+  return () => {
+    ipcRenderer.removeListener(channel, listener)
+  }
+}
+
+const api: Api = {
+  platform: process.platform,
+  config: {
+    get: call('config:get'),
+    saveHost: call('config:saveHost'),
+    deleteHost: call('config:deleteHost'),
+    reorderHosts: call('config:reorderHosts'),
+    resetHostKey: call('config:resetHostKey'),
+    setGlobalSnippets: call('config:setGlobalSnippets'),
+    onChanged: on('config:changed')
+  },
+  keys: {
+    generate: call('keys:generate'),
+    importFile: call('keys:importFile'),
+    importText: call('keys:importText'),
+    remove: call('keys:remove'),
+    deploy: call('keys:deploy')
+  },
+  settings: {
+    get: call('settings:get'),
+    update: call('settings:update'),
+    chooseMoonlight: call('settings:chooseMoonlight'),
+    onChanged: on('settings:changed')
+  },
+  sync: {
+    now: call('sync:now'),
+    chooseDir: call('sync:chooseDir'),
+    inspectDir: call('sync:inspectDir'),
+    setup: call('sync:setup'),
+    disable: call('sync:disable'),
+    exportFile: call('sync:exportFile'),
+    exportText: call('sync:exportText'),
+    importFile: call('sync:importFile'),
+    importText: call('sync:importText'),
+    onStatus: on('sync:status')
+  },
+  ssh: {
+    test: call('ssh:test'),
+    exec: call('ssh:exec'),
+    disconnect: call('ssh:disconnect')
+  },
+  term: {
+    open: call('term:open'),
+    write: (id, data) => ipcRenderer.send('term:write', id, data),
+    resize: (id, cols, rows) => ipcRenderer.send('term:resize', id, cols, rows),
+    close: (id) => ipcRenderer.send('term:close', id),
+    onData: on('term:data'),
+    onExit: on('term:exit')
+  },
+  tmux: {
+    list: call('tmux:list'),
+    kill: call('tmux:kill'),
+    rename: call('tmux:rename'),
+    capture: call('tmux:capture')
+  },
+  docker: {
+    containers: call('docker:containers'),
+    stats: call('docker:stats'),
+    images: call('docker:images'),
+    action: call('docker:action'),
+    removeImage: call('docker:removeImage'),
+    inspect: call('docker:inspect'),
+    composeList: call('docker:composeList'),
+    composeCommand: call('docker:composeCommand'),
+    logsCommand: call('docker:logsCommand'),
+    shellCommand: call('docker:shellCommand'),
+    pullCommand: call('docker:pullCommand')
+  },
+  monitor: {
+    stats: call('monitor:stats')
+  },
+  sftp: {
+    list: call('sftp:list'),
+    mkdir: call('sftp:mkdir'),
+    rename: call('sftp:rename'),
+    remove: call('sftp:remove'),
+    uploadDialog: call('sftp:uploadDialog'),
+    uploadPaths: call('sftp:uploadPaths'),
+    downloadDialog: call('sftp:downloadDialog'),
+    readText: call('sftp:readText'),
+    writeText: call('sftp:writeText'),
+    onProgress: on('transfer:progress'),
+    pathForFile: (file: File) => webUtils.getPathForFile(file)
+  },
+  forward: {
+    list: call('forward:list'),
+    start: call('forward:start'),
+    stop: call('forward:stop'),
+    open: call('forward:open'),
+    openSunshineWeb: call('forward:openSunshineWeb'),
+    onChanged: on('forward:changed')
+  },
+  moonlight: {
+    status: call('moonlight:status'),
+    stream: call('moonlight:stream'),
+    pair: call('moonlight:pair'),
+    listApps: call('moonlight:listApps'),
+    sunshineApps: call('moonlight:sunshineApps'),
+    restartSunshine: call('moonlight:restartSunshine'),
+    onState: on('moonlight:state'),
+    onPaired: on('moonlight:paired')
+  },
+  net: {
+    probe: call('net:probe'),
+    wake: call('net:wake')
+  },
+  discovery: {
+    start: call('discovery:start'),
+    cancel: call('discovery:cancel'),
+    states: call('discovery:states'),
+    defaultRanges: call('discovery:defaultRanges'),
+    onState: on('discovery:state')
+  },
+  sys: {
+    openExternal: call('sys:openExternal'),
+    writeSshConfig: call('sys:writeSshConfig'),
+    sshCommand: call('sys:sshCommand'),
+    openSystemTerminal: call('sys:openSystemTerminal'),
+    openVSCode: call('sys:openVSCode'),
+    copy: call('sys:copy'),
+    info: call('sys:info'),
+    openDataDir: call('sys:openDataDir')
+  }
+}
+
+contextBridge.exposeInMainWorld('api', api)

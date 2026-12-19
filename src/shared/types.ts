@@ -1,0 +1,362 @@
+// 主进程与界面共用的数据结构
+
+export type AuthType = 'key' | 'password'
+
+export interface PortForward {
+  id: string
+  name: string
+  /** 本地监听端口，0 表示随机 */
+  localPort: number
+  /** 从服务器视角看的目标地址，通常是 127.0.0.1 */
+  remoteHost: string
+  remotePort: number
+  /** 打开浏览器时使用的协议 */
+  scheme?: 'http' | 'https' | 'none'
+  autoStart?: boolean
+}
+
+export interface Snippet {
+  id: string
+  name: string
+  command: string
+}
+
+export interface MoonlightOptions {
+  enabled: boolean
+  /** Moonlight 连接地址，留空则用 SSH 地址 */
+  host?: string
+  app: string
+  resolution?: string
+  fps?: number
+  /** Kbps */
+  bitrate?: number
+  displayMode?: '' | 'borderless' | 'fullscreen' | 'windowed'
+  absoluteMouse?: boolean
+  extraArgs?: string
+}
+
+export interface SunshineOptions {
+  webPort: number
+  username?: string
+  /** 密码在发往界面时会被去掉，只保留 hasPassword */
+  password?: string | null
+  hasPassword?: boolean
+  restartCmd: string
+}
+
+export interface HostConfig {
+  id: string
+  name: string
+  host: string
+  port: number
+  username: string
+  auth: AuthType
+  keyId?: string
+  /** 同 sunshine.password：界面里 undefined 表示不修改，null 表示清除 */
+  password?: string | null
+  hasPassword?: boolean
+  jumpHostId?: string
+  /** 首次连接记录的主机指纹 (SHA256:xxx)，用于防止连错机器 */
+  hostKeyFingerprint?: string
+  /** 主机公钥 "ssh-ed25519 AAAA..."，写入 known_hosts 用，让系统 ssh / VS Code 免确认 */
+  hostKey?: string
+  /** 写入 ~/.ssh/config 的别名，例如 lab */
+  alias?: string
+  /** docker / sudo docker / podman */
+  dockerCmd: string
+  /** 终端默认使用 tmux 持久会话（断线不丢失），默认开启 */
+  tmux?: boolean
+  /** 连不上或主机指纹不符时，自动在网段里按指纹查找服务器的新 IP，默认开启 */
+  autoDiscover?: boolean
+  /** 额外的查找范围，例如 "10.20.0.0/22, 10.21.5.10-10.21.5.200"；默认只查上次 IP 所在的 /24 */
+  discoverRanges?: string
+  /** 服务器用过的 IP（最近的在前），查找时优先尝试 */
+  knownIps?: string[]
+  /** 默认打开的目录 */
+  defaultDir?: string
+  /** Wake-on-LAN */
+  mac?: string
+  wolBroadcast?: string
+  wolRelayHostId?: string
+  moonlight: MoonlightOptions
+  sunshine: SunshineOptions
+  forwards: PortForward[]
+  snippets: Snippet[]
+  notes?: string
+}
+
+export interface SshKeyInfo {
+  id: string
+  name: string
+  type: string
+  publicKey: string
+  createdAt: number
+  hasPassphrase: boolean
+}
+
+/** 会被同步到其他电脑的配置（界面拿到的是去掉密钥/密码后的版本） */
+export interface PublicConfig {
+  updatedAt: number
+  hosts: HostConfig[]
+  keys: SshKeyInfo[]
+  globalSnippets: Snippet[]
+}
+
+/** 只属于本机、不参与同步的设置 */
+export interface LocalSettings {
+  moonlightPath?: string
+  syncDir?: string
+  hasSyncPassword: boolean
+  autoSync: boolean
+  lastSyncAt?: number
+  lastSyncMessage?: string
+  terminalFontSize: number
+  /** 写入 ~/.ssh/config 时使用的别名前缀 */
+  sshAliasPrefix: string
+}
+
+export interface ExecResult {
+  code: number | null
+  stdout: string
+  stderr: string
+}
+
+export interface ProbeResult {
+  hostId: string
+  ssh: number | null
+  sunshine: number | null
+  checkedAt: number
+  /** 这次检测的地址（检测期间地址可能被改掉） */
+  address?: string
+  /** 端口能连上时，对方是不是我们的服务器（按主机指纹）；'mismatch' 说明这个 IP 现在是别的机器 */
+  identity?: 'ok' | 'mismatch'
+}
+
+/** 按主机指纹查找服务器新 IP 的状态 */
+export interface DiscoveryState {
+  hostId: string
+  status: 'scanning' | 'found' | 'notFound' | 'error' | 'cancelled'
+  /** auto：离线/指纹不符时自动发起；manual：用户点击 */
+  trigger: 'auto' | 'manual'
+  /** 发起原因 */
+  reason: 'offline' | 'mismatch' | 'manual'
+  /** 查找范围的文字说明，例如 10.1.2.0/24 */
+  ranges: string
+  total: number
+  scanned: number
+  /** 扫描到开着 SSH 端口的机器数 */
+  sshHosts: number
+  oldIp?: string
+  foundIp?: string
+  message?: string
+  startedAt: number
+  finishedAt?: number
+  /** 下次自动查找的时间（没找到时按退避间隔） */
+  nextAutoAt?: number
+}
+
+
+export interface ContainerInfo {
+  ID: string
+  Names: string
+  Image: string
+  Status: string
+  State: string
+  Ports: string
+  RunningFor: string
+  CreatedAt?: string
+  Command?: string
+  Labels?: string
+}
+
+export interface ContainerStats {
+  ID: string
+  Name: string
+  CPUPerc: string
+  MemUsage: string
+  MemPerc: string
+  NetIO: string
+  BlockIO: string
+  PIDs: string
+}
+
+export interface ImageInfo {
+  ID: string
+  Repository: string
+  Tag: string
+  Size: string
+  CreatedSince: string
+}
+
+export interface ComposeProject {
+  Name: string
+  Status: string
+  ConfigFiles: string
+}
+
+export interface GpuInfo {
+  index: number
+  uuid: string
+  name: string
+  util: number
+  memUsed: number
+  memTotal: number
+  temp: number
+  power: number | null
+}
+
+export interface GpuProcess {
+  pid: number
+  gpuIndex: number | null
+  memUsed: number
+  user: string
+  container: string
+  containerName?: string
+  command: string
+}
+
+export interface DiskInfo {
+  fs: string
+  mount: string
+  size: number
+  used: number
+}
+
+export interface SystemStats {
+  hostname: string
+  os: string
+  kernel: string
+  uptimeSec: number
+  load: [number, number, number]
+  cpuCount: number
+  cpuPercent: number | null
+  memTotal: number
+  memAvailable: number
+  swapTotal: number
+  swapFree: number
+  disks: DiskInfo[]
+  gpus: GpuInfo[]
+  gpuProcs: GpuProcess[]
+  loggedInUsers: number
+  sunshineActive: string
+}
+
+export interface SftpEntry {
+  name: string
+  path: string
+  isDir: boolean
+  isLink: boolean
+  size: number
+  mtime: number
+  mode: number
+}
+
+export interface ActiveForward {
+  hostId: string
+  forwardId: string
+  localPort: number
+  connections: number
+  error?: string
+}
+
+export interface MoonlightStatus {
+  found: boolean
+  command?: string
+  version?: string
+  hint?: string
+}
+
+export interface TransferProgress {
+  id: string
+  name: string
+  direction: 'up' | 'down'
+  transferred: number
+  total: number
+  done: boolean
+  error?: string
+}
+
+export interface TermOpenOptions {
+  hostId: string
+  cols: number
+  rows: number
+  /** 不填则打开登录 shell；填写则执行这条命令（带 pty） */
+  command?: string
+  cwd?: string
+  /** 打开 shell 后自动输入的内容（例如快捷命令） */
+  input?: string
+  /** 使用 tmux 持久会话（只对不带 command 的终端生效） */
+  persistent?: boolean
+  /** 要连接的 tmux 会话名；不填则新建一个 lr-N */
+  session?: string
+}
+
+/** tmux 包装命令的退出码：要连接的会话已经不存在 */
+export const TMUX_EXIT_GONE = 7
+/** tmux 包装命令的退出码：客户端被分离（例如按了 Ctrl-b d），会话仍在运行 */
+export const TMUX_EXIT_DETACHED = 8
+
+export interface TermOpenResult {
+  id: string
+  /** 实际连接的 tmux 会话名；没有用上 tmux 时为空 */
+  session?: string
+  /** 需要提示给用户的信息（例如服务器没装 tmux） */
+  notice?: string
+}
+
+export interface TmuxSession {
+  name: string
+  /** 毫秒时间戳 */
+  created: number
+  activity: number
+  /** 当前有几个客户端连着 */
+  attached: number
+  windows: number
+  command: string
+  path: string
+}
+
+export type SyncSource =
+  | { kind: 'file'; path: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'dir'; dir: string }
+
+export const DEFAULT_MOONLIGHT: MoonlightOptions = {
+  enabled: true,
+  app: 'Desktop',
+  resolution: '',
+  fps: 60,
+  bitrate: 0,
+  displayMode: '',
+  absoluteMouse: true,
+  extraArgs: ''
+}
+
+export const DEFAULT_SUNSHINE: SunshineOptions = {
+  webPort: 47990,
+  username: '',
+  restartCmd: 'systemctl --user restart sunshine'
+}
+
+export function newId(): string {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)
+}
+
+export function emptyHost(): HostConfig {
+  return {
+    id: newId(),
+    name: '实验室 Ubuntu',
+    host: '',
+    port: 22,
+    username: '',
+    auth: 'key',
+    dockerCmd: 'docker',
+    tmux: true,
+    autoDiscover: true,
+    knownIps: [],
+    moonlight: { ...DEFAULT_MOONLIGHT },
+    sunshine: { ...DEFAULT_SUNSHINE },
+    forwards: [],
+    snippets: []
+  }
+}

@@ -1,0 +1,229 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ActiveForward, DiscoveryState, HostConfig, LocalSettings, ProbeResult, PublicConfig } from '../../shared/types'
+import { api } from './api'
+import { AppCtx, type AppState, type OpenTermOptions } from './context'
+import { Sidebar } from './components/Sidebar'
+import { HostView } from './components/HostView'
+import { HostEditor } from './components/HostEditor'
+import { SettingsModal } from './components/SettingsModal'
+import { TerminalView } from './components/TerminalView'
+import { Welcome } from './components/Welcome'
+import { Icon, useUi } from './components/ui'
+
+interface TermTab extends OpenTermOptions {
+  key: string
+  /** 不含会话名的标题 */
+  baseTitle: string
+  title: string
+}
+
+let tabSeq = 0
+
+export function App({ initial }: { initial: { config: PublicConfig; settings: LocalSettings; forwards: ActiveForward[] } }) {
+  const { toast } = useUi()
+  const [config, setConfig] = useState(initial.config)
+  const [settings, setSettings] = useState(initial.settings)
+  const [forwards, setForwards] = useState(initial.forwards)
+  const [probes, setProbes] = useState<Record<string, ProbeResult>>({})
+  const [discovery, setDiscovery] = useState<Record<string, DiscoveryState>>({})
+  const [selectedHostId, setSelectedHostId] = useState<string | null>(initial.config.hosts[0]?.id ?? null)
+  const [tabs, setTabs] = useState<TermTab[]>([])
+  const [active, setActive] = useState<string>('host')
+  const [editor, setEditor] = useState<{ host: HostConfig | null } | null>(null)
+  const [settingsTab, setSettingsTab] = useState<string | null>(null)
+
+  useEffect(() => {
+    const offs = [
+      api.config.onChanged(setConfig),
+      api.settings.onChanged(setSettings),
+      api.forward.onChanged(setForwards),
+      api.sync.onStatus((m) => {
+        if (/失败/.test(m)) toast(m, 'error')
+        else if (/拉取/.test(m)) toast(m, 'ok')
+      })
+    ]
+    return () => offs.forEach((f) => f())
+  }, [toast])
+
+  // 选中的主机被删除时，自动换一台
+  useEffect(() => {
+    if (!selectedHostId || !config.hosts.some((h) => h.id === selectedHostId)) setSelectedHostId(config.hosts[0]?.id ?? null)
+  }, [config.hosts, selectedHostId])
+
+  const hostIds = useMemo(() => config.hosts.map((h) => h.id).join(','), [config.hosts])
+  const refreshProbes = useCallback(() => {
+    const ids = hostIds ? hostIds.split(',') : []
+    if (!ids.length) return
+    void api.net.probe(ids).then((list) => setProbes(Object.fromEntries(list.map((p) => [p.hostId, p]))))
+  }, [hostIds])
+
+  useEffect(() => {
+    refreshProbes()
+    const t = setInterval(() => !document.hidden && refreshProbes(), 15000)
+    return () => clearInterval(t)
+  }, [refreshProbes])
+
+  // 查找新 IP 的进度；找到后提示并立即重新检测
+  const refreshRef = useRef(refreshProbes)
+  refreshRef.current = refreshProbes
+  useEffect(() => {
+    void api.discovery.states().then((list) => setDiscovery(Object.fromEntries(list.map((s) => [s.hostId, s]))))
+    return api.discovery.onState((s) => {
+      setDiscovery((d) => ({ ...d, [s.hostId]: s }))
+      if (s.status === 'found') {
+        toast(s.message ?? `已找到新 IP：${s.foundIp}`, 'ok')
+        setTimeout(() => refreshRef.current(), 300)
+      }
+    })
+  }, [toast])
+
+  const tabsRef = useRef({ tabs, active })
+  tabsRef.current = { tabs, active }
+
+  const openTerminal = useCallback(
+    (o: OpenTermOptions) => {
+      const host = config.hosts.find((h) => h.id === o.hostId)
+      const { tabs: ts } = tabsRef.current
+      // 已经在某个标签里打开的 tmux 会话，直接切过去
+      if (o.session) {
+        const existing = ts.find((t) => t.hostId === o.hostId && t.session === o.session)
+        if (existing) {
+          setActive(existing.key)
+          return
+        }
+      }
+      const persistent = !o.command && (o.persistent ?? host?.tmux !== false)
+      const key = `tab${++tabSeq}`
+      const n = ts.filter((t) => t.hostId === o.hostId && !t.command).length + 1
+      const baseTitle = o.title ?? `${host?.name ?? '终端'}${!persistent && n > 1 ? ` (${n})` : ''}`
+      const title = o.session ? `${baseTitle} · ${o.session}` : baseTitle
+      setTabs((t) => [...t, { ...o, persistent, key, baseTitle, title }])
+      setActive(key)
+    },
+    [config.hosts]
+  )
+
+  const withSession = (t: TermTab, session: string | undefined): TermTab => ({
+    ...t,
+    session,
+    title: session ? `${t.baseTitle} · ${session}` : t.baseTitle
+  })
+  const onSession = useCallback((key: string, session: string | undefined) => {
+    setTabs((ts) => ts.map((t) => (t.key === key ? withSession(t, session) : t)))
+  }, [])
+  const sessionRenamed = useCallback((hostId: string, from: string, to: string) => {
+    setTabs((ts) => ts.map((t) => (t.hostId === hostId && t.session === from ? withSession(t, to) : t)))
+  }, [])
+
+  // 用 ref 读最新的标签状态：快捷键处理函数只注册一次
+  const closeTab = (key: string): void => {
+    const { tabs: ts, active: a } = tabsRef.current
+    const idx = ts.findIndex((x) => x.key === key)
+    const tab = ts[idx]
+    if (!tab) return
+    const next = ts.filter((x) => x.key !== key)
+    setTabs(next)
+    if (a === key) setActive(next[Math.max(0, idx - 1)]?.key ?? 'host')
+    if (tab.session) toast(`tmux 会话 ${tab.session} 仍在服务器上运行，可在「终端会话」页重新连接或结束`)
+  }
+
+  // 快捷键：Ctrl/⌘+Shift+W 关闭终端标签，Ctrl+Tab 切换
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const mod = e.ctrlKey || e.metaKey
+      const { tabs: ts, active: a } = tabsRef.current
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'w' && a !== 'host') {
+        e.preventDefault()
+        closeTab(a)
+      } else if (e.ctrlKey && e.key === 'Tab') {
+        e.preventDefault()
+        const order = ['host', ...ts.map((t) => t.key)]
+        const i = order.indexOf(a)
+        setActive(order[(i + (e.shiftKey ? order.length - 1 : 1)) % order.length])
+      }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const selectHost = useCallback((id: string) => {
+    setSelectedHostId(id)
+    setActive('host')
+  }, [])
+
+  const state: AppState = {
+    config,
+    settings,
+    probes,
+    discovery,
+    forwards,
+    selectedHostId,
+    selectHost,
+    openTerminal,
+    sessionRenamed,
+    editHost: (host) => setEditor({ host }),
+    openSettings: (tab) => setSettingsTab(tab ?? 'sync'),
+    refreshProbes
+  }
+
+  const selected = config.hosts.find((h) => h.id === selectedHostId) ?? null
+
+  return (
+    <AppCtx.Provider value={state}>
+      <div className="app">
+        <Sidebar />
+        <main className="main">
+          <div className="tabbar">
+            <div className={`tab ${active === 'host' ? 'active' : ''}`} onClick={() => setActive('host')}>
+              <Icon name="home" size={14} /> {selected ? selected.name : '开始'}
+            </div>
+            {tabs.map((t) => (
+              <div
+                key={t.key}
+                className={`tab ${active === t.key ? 'active' : ''}`}
+                onClick={() => setActive(t.key)}
+                onMouseDown={(e) => e.button === 1 && closeTab(t.key)}
+                title={t.title}
+              >
+                <Icon name={t.command ? 'box' : t.session ? 'layers' : 'terminal'} size={13} />
+                <span className="tab-title">{t.title}</span>
+                <button
+                  className="tab-close"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    closeTab(t.key)
+                  }}
+                >
+                  <Icon name="x" size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="tab-content">
+            <div className="tab-pane" style={{ display: active === 'host' ? 'flex' : 'none' }}>
+              {selected ? <HostView key={selected.id} host={selected} /> : <Welcome />}
+            </div>
+            {tabs.map((t) => (
+              <TerminalView
+                key={t.key}
+                hostId={t.hostId}
+                command={t.command}
+                cwd={t.cwd}
+                input={t.input}
+                once={t.once}
+                persistent={t.persistent}
+                session={t.session}
+                onSession={(name) => onSession(t.key, name)}
+                active={active === t.key}
+                fontSize={settings.terminalFontSize}
+              />
+            ))}
+          </div>
+        </main>
+      </div>
+      {editor && <HostEditor host={editor.host} onClose={() => setEditor(null)} />}
+      {settingsTab && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
+    </AppCtx.Provider>
+  )
+}

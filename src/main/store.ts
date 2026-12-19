@@ -1,0 +1,305 @@
+// 配置存储：config.json（会同步）+ settings.json（仅本机）
+import { app, safeStorage } from 'electron'
+import { promises as fs, mkdirSync, readFileSync, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { EventEmitter } from 'node:events'
+import type {
+  HostConfig,
+  LocalSettings,
+  PublicConfig,
+  Snippet,
+  SshKeyInfo
+} from '../shared/types'
+import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE } from '../shared/types'
+
+export interface SshKeyFull extends Omit<SshKeyInfo, 'hasPassphrase'> {
+  privateKey: string
+  passphrase?: string
+}
+
+export interface FullConfig {
+  version: 1
+  updatedAt: number
+  hosts: HostConfig[]
+  keys: SshKeyFull[]
+  globalSnippets: Snippet[]
+}
+
+interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword'> {
+  syncPasswordEnc?: string
+  syncPasswordPlain?: string
+  /** 上次同步时双方一致的 updatedAt */
+  syncedUpdatedAt?: number
+}
+
+const DEFAULT_SETTINGS: StoredSettings = {
+  autoSync: true,
+  terminalFontSize: 14,
+  sshAliasPrefix: ''
+}
+
+function emptyConfig(): FullConfig {
+  return { version: 1, updatedAt: 0, hosts: [], keys: [], globalSnippets: [] }
+}
+
+class Store extends EventEmitter {
+  private dir = ''
+  private config: FullConfig = emptyConfig()
+  private settings: StoredSettings = { ...DEFAULT_SETTINGS }
+  private writeChain: Promise<void> = Promise.resolve()
+
+  get dataDir(): string {
+    return this.dir
+  }
+
+  init(): void {
+    this.dir = app.getPath('userData')
+    mkdirSync(this.dir, { recursive: true })
+    mkdirSync(join(this.dir, 'backups'), { recursive: true })
+    this.settings = { ...DEFAULT_SETTINGS, ...this.readJson<Partial<StoredSettings>>('settings.json', {}) }
+    const raw = this.readJson<{ format?: string; data?: string; config?: FullConfig } | null>('config.json', null)
+    if (raw) {
+      try {
+        this.config = normalizeConfig(this.unwrap(raw))
+      } catch (e) {
+        console.error('读取 config.json 失败', e)
+        // 保留原文件，避免覆盖
+        const bad = join(this.dir, `config.broken-${Date.now()}.json`)
+        void fs.copyFile(join(this.dir, 'config.json'), bad).catch(() => {})
+        this.config = emptyConfig()
+      }
+    }
+  }
+
+  private readJson<T>(name: string, fallback: T): T {
+    const p = join(this.dir, name)
+    if (!existsSync(p)) return fallback
+    try {
+      return JSON.parse(readFileSync(p, 'utf8'))
+    } catch {
+      return fallback
+    }
+  }
+
+  private unwrap(raw: { format?: string; data?: string; config?: FullConfig }): FullConfig {
+    if (raw.format === 'safeStorage' && raw.data) {
+      return JSON.parse(safeStorage.decryptString(Buffer.from(raw.data, 'base64')))
+    }
+    if (raw.config) return raw.config
+    throw new Error('未知的配置格式')
+  }
+
+  private wrap(cfg: FullConfig): string {
+    const json = JSON.stringify(cfg)
+    if (safeStorage.isEncryptionAvailable()) {
+      return JSON.stringify({ format: 'safeStorage', data: safeStorage.encryptString(json).toString('base64') })
+    }
+    return JSON.stringify({ format: 'plain', config: cfg }, null, 2)
+  }
+
+  private writeFile(name: string, content: string): Promise<void> {
+    const target = join(this.dir, name)
+    const tmp = target + '.tmp'
+    this.writeChain = this.writeChain
+      .then(async () => {
+        await fs.writeFile(tmp, content, { mode: 0o600 })
+        await fs.rename(tmp, target)
+      })
+      .catch((e) => console.error('写入失败', name, e))
+    return this.writeChain
+  }
+
+  /** 修改配置。silent=true 表示来自同步拉取，不再触发推送 */
+  private commit(opts: { bump?: boolean; reason?: string } = {}): void {
+    if (opts.bump !== false) this.config.updatedAt = Date.now()
+    void this.writeFile('config.json', this.wrap(this.config))
+    this.emit('config-changed', opts.reason ?? 'local')
+  }
+
+  // ---------- 读取 ----------
+  getFull(): FullConfig {
+    return this.config
+  }
+
+  getPublic(): PublicConfig {
+    return {
+      updatedAt: this.config.updatedAt,
+      hosts: this.config.hosts.map(maskHost),
+      keys: this.config.keys.map(({ privateKey: _p, passphrase, ...k }) => ({ ...k, hasPassphrase: !!passphrase })),
+      globalSnippets: this.config.globalSnippets
+    }
+  }
+
+  getHost(id: string): HostConfig {
+    const h = this.config.hosts.find((x) => x.id === id)
+    if (!h) throw new Error('主机不存在或已被删除')
+    return h
+  }
+
+  getKey(id: string | undefined): SshKeyFull | undefined {
+    return this.config.keys.find((k) => k.id === id)
+  }
+
+  // ---------- 主机 ----------
+  saveHost(input: HostConfig): HostConfig {
+    const old = this.config.hosts.find((h) => h.id === input.id)
+    const host: HostConfig = JSON.parse(JSON.stringify(input))
+    delete host.hasPassword
+    delete host.sunshine.hasPassword
+    // 密码字段：undefined 或 ''=不改，null=清除，非空字符串=新密码
+    if (host.password === undefined || host.password === '') host.password = old?.password
+    if (host.password == null) delete host.password
+    if (host.sunshine.password === undefined || host.sunshine.password === '') host.sunshine.password = old?.sunshine.password
+    if (host.sunshine.password == null) delete host.sunshine.password
+    // 主机指纹只由连接过程和「重置指纹」修改，界面保存时沿用已记录的值。
+    // IP 变了也保留指纹：这样换了 IP 仍能确认连到的是同一台机器。
+    delete host.hostKeyFingerprint
+    delete host.hostKey
+    if (old?.hostKeyFingerprint) host.hostKeyFingerprint = old.hostKeyFingerprint
+    if (old?.hostKey) host.hostKey = old.hostKey
+    const idx = this.config.hosts.findIndex((h) => h.id === host.id)
+    // 整体替换，这样界面上清空的可选字段（如跳板机）也会真正被删除
+    if (idx >= 0) this.config.hosts[idx] = host
+    else this.config.hosts.push(host)
+    this.commit()
+    return maskHost(host)
+  }
+
+  deleteHost(id: string): void {
+    this.config.hosts = this.config.hosts.filter((h) => h.id !== id)
+    for (const h of this.config.hosts) {
+      if (h.jumpHostId === id) delete h.jumpHostId
+      if (h.wolRelayHostId === id) delete h.wolRelayHostId
+    }
+    this.commit()
+  }
+
+  reorderHosts(ids: string[]): void {
+    const map = new Map(this.config.hosts.map((h) => [h.id, h]))
+    const next = ids.map((id) => map.get(id)).filter(Boolean) as HostConfig[]
+    for (const h of this.config.hosts) if (!ids.includes(h.id)) next.push(h)
+    this.config.hosts = next
+    this.commit()
+  }
+
+  setHostKey(id: string, fingerprint: string | undefined, hostKey: string | undefined): void {
+    const h = this.config.hosts.find((x) => x.id === id)
+    if (!h) return
+    h.hostKeyFingerprint = fingerprint
+    h.hostKey = hostKey
+    if (!fingerprint) {
+      delete h.hostKeyFingerprint
+      delete h.hostKey
+    }
+    this.commit()
+  }
+
+  patchHost(id: string, patch: Partial<HostConfig>): void {
+    const h = this.config.hosts.find((x) => x.id === id)
+    if (!h) return
+    Object.assign(h, patch)
+    this.commit()
+  }
+
+  // ---------- 密钥 ----------
+  addKey(key: SshKeyFull): void {
+    this.config.keys.push(key)
+    this.commit()
+  }
+
+  deleteKey(id: string): void {
+    const used = this.config.hosts.find((h) => h.keyId === id && h.auth === 'key')
+    if (used) throw new Error(`密钥正在被主机「${used.name}」使用`)
+    this.config.keys = this.config.keys.filter((k) => k.id !== id)
+    this.commit()
+  }
+
+  setGlobalSnippets(snippets: Snippet[]): void {
+    this.config.globalSnippets = snippets
+    this.commit()
+  }
+
+  /** 用同步/导入的配置整体替换本地配置（先备份） */
+  async replaceConfig(next: FullConfig, reason: 'sync-pull' | 'import'): Promise<void> {
+    if (this.config.hosts.length || this.config.keys.length) {
+      const name = `backups/config-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+      await this.writeFile(name, this.wrap(this.config))
+      await this.pruneBackups()
+    }
+    this.config = normalizeConfig(next)
+    // 导入时把时间戳更新为现在，使其成为最新版本；同步拉取则保持远端时间戳
+    this.commit({ bump: reason === 'import', reason })
+  }
+
+  private async pruneBackups(): Promise<void> {
+    const dir = join(this.dir, 'backups')
+    const files = (await fs.readdir(dir)).filter((f) => f.startsWith('config-')).sort()
+    for (const f of files.slice(0, Math.max(0, files.length - 10))) await fs.unlink(join(dir, f)).catch(() => {})
+  }
+
+  // ---------- 本机设置 ----------
+  getSettings(): LocalSettings {
+    const { syncPasswordEnc, syncPasswordPlain, syncedUpdatedAt: _s, ...rest } = this.settings
+    return { ...rest, hasSyncPassword: !!(syncPasswordEnc || syncPasswordPlain) }
+  }
+
+  get syncedUpdatedAt(): number {
+    return this.settings.syncedUpdatedAt ?? 0
+  }
+
+  updateSettings(patch: Partial<StoredSettings>): LocalSettings {
+    this.settings = { ...this.settings, ...patch }
+    void this.writeFile('settings.json', JSON.stringify(this.settings, null, 2))
+    this.emit('settings-changed')
+    return this.getSettings()
+  }
+
+  getSyncPassword(): string | undefined {
+    const s = this.settings
+    if (s.syncPasswordEnc) {
+      try {
+        return safeStorage.decryptString(Buffer.from(s.syncPasswordEnc, 'base64'))
+      } catch {
+        return undefined
+      }
+    }
+    return s.syncPasswordPlain
+  }
+
+  setSyncPassword(pw: string | null): void {
+    if (!pw) {
+      this.updateSettings({ syncPasswordEnc: undefined, syncPasswordPlain: undefined })
+    } else if (safeStorage.isEncryptionAvailable()) {
+      this.updateSettings({ syncPasswordEnc: safeStorage.encryptString(pw).toString('base64'), syncPasswordPlain: undefined })
+    } else {
+      this.updateSettings({ syncPasswordPlain: pw, syncPasswordEnc: undefined })
+    }
+  }
+}
+
+function maskHost(h: HostConfig): HostConfig {
+  const { password, ...rest } = h
+  const { password: sp, ...sun } = h.sunshine
+  return {
+    ...rest,
+    hasPassword: !!password,
+    sunshine: { ...sun, hasPassword: !!sp }
+  }
+}
+
+/** 补齐旧版本或外部导入配置中缺失的字段 */
+export function normalizeConfig(c: Partial<FullConfig>): FullConfig {
+  const cfg: FullConfig = { ...emptyConfig(), ...c, version: 1 }
+  const hostDefaults: Partial<HostConfig> = { port: 22, auth: 'key', dockerCmd: 'docker', tmux: true, autoDiscover: true, knownIps: [], forwards: [], snippets: [] }
+  cfg.hosts = (cfg.hosts ?? []).map((h) => ({
+    ...hostDefaults,
+    ...h,
+    moonlight: { ...DEFAULT_MOONLIGHT, ...(h.moonlight ?? {}) },
+    sunshine: { ...DEFAULT_SUNSHINE, ...(h.sunshine ?? {}) }
+  }))
+  cfg.keys = cfg.keys ?? []
+  cfg.globalSnippets = cfg.globalSnippets ?? []
+  return cfg
+}
+
+export const store = new Store()

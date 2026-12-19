@@ -1,0 +1,360 @@
+// SSH 连接管理：共享连接（执行命令/SFTP/端口转发） + 每个终端单独一条连接
+import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
+import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
+import type { ExecResult, HostConfig, TermOpenOptions } from '../shared/types'
+import { store } from './store'
+
+export class SshError extends Error {}
+
+/** hostKeyMismatch(hostId, address)：连接时发现主机指纹和记录不符（IP 可能已经分给了别的机器） */
+export const sshEvents = new EventEmitter()
+
+export function fingerprintOf(key: Buffer): string {
+  return 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
+}
+
+function keyTypeOf(key: Buffer): string {
+  try {
+    const len = key.readUInt32BE(0)
+    return key.subarray(4, 4 + len).toString('ascii')
+  } catch {
+    return 'unknown'
+  }
+}
+
+function translateError(e: Error & { level?: string; code?: string }, host: HostConfig): Error {
+  const msg = e.message || String(e)
+  if (e.level === 'client-authentication' || /authentication methods failed/i.test(msg))
+    return new SshError(`认证失败：${host.username}@${host.host}。请检查用户名、密钥或密码`)
+  if (e.code === 'ECONNREFUSED') return new SshError(`连接被拒绝：${host.host}:${host.port} 上没有运行 SSH 服务`)
+  if (e.code === 'EHOSTUNREACH' || e.code === 'ENETUNREACH') return new SshError(`网络不可达：${host.host}`)
+  if (e.code === 'ENOTFOUND') return new SshError(`无法解析主机名：${host.host}`)
+  if (e.code === 'ETIMEDOUT' || /Timed out while waiting for handshake/i.test(msg))
+    return new SshError(`连接超时：${host.host}:${host.port}（服务器可能没开机，或不在同一网络）`)
+  if (/Cannot parse privateKey|Encrypted private OpenSSH key detected/i.test(msg))
+    return new SshError('私钥无法解析：如果私钥有密码，请在密钥管理中重新导入并填写密码')
+  return new SshError(msg)
+}
+
+interface ConnectOverrides {
+  password?: string
+  /** 只用密码登录（部署公钥时） */
+  forcePassword?: boolean
+  /** 终端连接用更短的保活间隔，断网后更快发现并重连 */
+  keepaliveInterval?: number
+  keepaliveCountMax?: number
+}
+
+/** 建立一条新的 SSH 连接 */
+export async function connect(hostId: string, overrides: ConnectOverrides = {}): Promise<Client> {
+  const host = store.getHost(hostId)
+  if (!host.host) throw new SshError('主机地址为空')
+  const cfg: ConnectConfig = {
+    host: host.host,
+    port: host.port || 22,
+    username: host.username,
+    readyTimeout: 15000,
+    keepaliveInterval: overrides.keepaliveInterval ?? 15000,
+    keepaliveCountMax: overrides.keepaliveCountMax ?? 4
+  }
+  const password = overrides.password ?? host.password
+  if (overrides.forcePassword || host.auth === 'password') {
+    if (!password) throw new SshError('该主机使用密码登录，但还没有保存密码')
+    cfg.password = password
+    cfg.tryKeyboard = true
+  } else {
+    const key = store.getKey(host.keyId)
+    if (!key) throw new SshError('该主机没有选择 SSH 密钥，请在主机设置里选择或生成一个')
+    cfg.privateKey = key.privateKey
+    if (key.passphrase) cfg.passphrase = key.passphrase
+  }
+
+  let mismatch: { expected: string; actual: string } | null = null
+  cfg.hostVerifier = (key: Buffer) => {
+    const fp = fingerprintOf(key)
+    const current = store.getHost(hostId)
+    if (!current.hostKeyFingerprint) {
+      // 第一次连接：信任并记录（TOFU），记录会随配置同步到其他电脑
+      store.setHostKey(hostId, fp, `${keyTypeOf(key)} ${key.toString('base64')}`)
+      return true
+    }
+    if (current.hostKeyFingerprint === fp) {
+      if (!current.hostKey) store.setHostKey(hostId, fp, `${keyTypeOf(key)} ${key.toString('base64')}`)
+      return true
+    }
+    mismatch = { expected: current.hostKeyFingerprint, actual: fp }
+    return false
+  }
+
+  if (host.jumpHostId) {
+    if (host.jumpHostId === hostId) throw new SshError('跳板机不能是自己')
+    const jump = await getShared(host.jumpHostId)
+    cfg.sock = await new Promise<ClientChannel>((resolve, reject) =>
+      jump.forwardOut('127.0.0.1', 0, host.host, host.port || 22, (err, stream) =>
+        err ? reject(new SshError(`跳板机无法连到 ${host.host}:${host.port}：${err.message}`)) : resolve(stream)
+      )
+    )
+  }
+
+  return new Promise<Client>((resolve, reject) => {
+    const client = new Client()
+    let ready = false
+    client.on('keyboard-interactive', (_name, _instr, _lang, prompts, finish) => {
+      finish(prompts.map(() => password ?? ''))
+    })
+    client.on('ready', () => {
+      ready = true
+      resolve(client)
+    })
+    client.on('error', (e) => {
+      if (ready) return
+      if (mismatch) {
+        if (!host.jumpHostId) sshEvents.emit('hostKeyMismatch', hostId, host.host)
+        reject(
+          new SshError(
+            `主机指纹不匹配！记录的是 ${mismatch.expected}，现在是 ${mismatch.actual}。` +
+              '可能连到了别的机器（IP 被重新分配），或者服务器重装了系统。确认无误后可在主机设置里「重置指纹」。'
+          )
+        )
+      } else reject(translateError(e, host))
+    })
+    client.connect(cfg)
+  })
+}
+
+// ---------- 共享连接池 ----------
+const pool = new Map<string, Promise<Client>>()
+
+export function getShared(hostId: string): Promise<Client> {
+  let p = pool.get(hostId)
+  if (p) return p
+  p = connect(hostId).then((c) => {
+    const drop = (): void => {
+      if (pool.get(hostId) === p) pool.delete(hostId)
+    }
+    c.on('close', drop)
+    c.on('end', drop)
+    c.on('error', drop)
+    return c
+  })
+  p.catch(() => {
+    if (pool.get(hostId) === p) pool.delete(hostId)
+  })
+  pool.set(hostId, p)
+  return p
+}
+
+export function dropShared(hostId: string): void {
+  const p = pool.get(hostId)
+  pool.delete(hostId)
+  p?.then((c) => c.end()).catch(() => {})
+}
+
+export function dropAll(): void {
+  for (const id of [...pool.keys()]) dropShared(id)
+  for (const t of terms.values()) t.client.end()
+}
+
+function isDeadConnection(err: Error): boolean {
+  return /Not connected|No response from server|ECONNRESET|socket|Channel open failure/i.test(err.message)
+}
+
+async function withShared<T>(hostId: string, fn: (c: Client) => Promise<T>): Promise<T> {
+  const c = await getShared(hostId)
+  try {
+    return await fn(c)
+  } catch (e) {
+    if (e instanceof Error && isDeadConnection(e)) {
+      dropShared(hostId)
+      return fn(await getShared(hostId))
+    }
+    throw e
+  }
+}
+
+export interface ExecOptions {
+  stdin?: string
+  timeoutMs?: number
+  maxBytes?: number
+}
+
+export function execOn(c: Client, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    const ms = opts.timeoutMs ?? 30000
+    let stream: ClientChannel | null = null
+    let settled = false
+    // 计时从发起请求开始：连接半死不活时，打开 channel 的请求可能永远没有回应
+    const timer = setTimeout(() => {
+      settled = true
+      if (stream) {
+        stream.close()
+        reject(new SshError(`命令执行超时（${Math.round(ms / 1000)}s）：${command.slice(0, 80)}`))
+      } else reject(new SshError('No response from server：服务器没有响应，连接可能已断开'))
+    }, ms)
+    c.exec(command, (err, ch) => {
+      if (settled) {
+        ch?.close()
+        return
+      }
+      if (err) {
+        clearTimeout(timer)
+        return reject(err)
+      }
+      stream = ch
+      const out: Buffer[] = []
+      const errOut: Buffer[] = []
+      let size = 0
+      const max = opts.maxBytes ?? 20 * 1024 * 1024
+      ch.on('data', (d: Buffer) => {
+        size += d.length
+        if (size <= max) out.push(d)
+      })
+      ch.stderr.on('data', (d: Buffer) => errOut.push(d))
+      ch.on('close', (code: number | null) => {
+        clearTimeout(timer)
+        if (settled) return
+        settled = true
+        resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(errOut).toString('utf8') })
+      })
+      if (opts.stdin !== undefined) ch.end(opts.stdin)
+    })
+  })
+}
+
+/** 在共享连接上执行一条命令 */
+export function exec(hostId: string, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
+  return withShared(hostId, (c) => execOn(c, command, opts))
+}
+
+/** 通过 `sh -s` 执行脚本，不依赖远端登录 shell 的语法（兼容 fish/zsh） */
+export function execScript(hostId: string, script: string, opts: Omit<ExecOptions, 'stdin'> = {}): Promise<ExecResult> {
+  return exec(hostId, 'sh -s', { ...opts, stdin: script })
+}
+
+export function forwardOut(hostId: string, remoteHost: string, remotePort: number): Promise<ClientChannel> {
+  return withShared(
+    hostId,
+    (c) =>
+      new Promise<ClientChannel>((resolve, reject) =>
+        c.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, s) => (err ? reject(err) : resolve(s)))
+      )
+  )
+}
+
+/** POSIX shell 单引号转义 */
+export function q(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`
+}
+
+// ---------- 终端 ----------
+interface Term {
+  id: string
+  hostId: string
+  client: Client
+  stream?: ClientChannel
+  sender: WebContents
+  persistent: boolean
+}
+
+const terms = new Map<string, Term>()
+let termSeq = 0
+
+export interface OpenTerminalExtra {
+  /** tmux 持久会话：断线时由界面自动重连 */
+  persistent?: boolean
+}
+
+/**
+ * 打开一个终端会话（每个终端一条独立的 SSH 连接）。
+ * 结束时发送 term:exit(id, reason, lost, code)：lost=true 表示连接断开，false 表示远端程序退出（code 为退出码）。
+ */
+export async function openTerminal(sender: WebContents, opts: TermOpenOptions, extra: OpenTerminalExtra = {}): Promise<string> {
+  const id = `t${++termSeq}`
+  const persistent = !!extra.persistent
+  const client = await connect(opts.hostId, persistent ? { keepaliveInterval: 8000, keepaliveCountMax: 3 } : {})
+  const term: Term = { id, hostId: opts.hostId, client, sender, persistent }
+  terms.set(id, term)
+
+  let gotExit = false
+  let exitCode: number | null = null
+  let finished = false
+  const finish = (reason: string, lost: boolean): void => {
+    if (finished) return
+    finished = true
+    // 用户主动关闭的终端已经从表里删掉了，不需要通知界面
+    if (terms.delete(id)) safeSend(sender, 'term:exit', id, reason, lost, lost ? null : exitCode)
+    client.end()
+  }
+
+  const pty = { term: 'xterm-256color', cols: opts.cols, rows: opts.rows }
+  const onStream = (err: Error | undefined, stream: ClientChannel): void => {
+    if (err) return finish(`打开会话失败：${err.message}`, false)
+    term.stream = stream
+    stream.on('data', (d: Buffer) => safeSend(sender, 'term:data', id, d))
+    stream.stderr.on('data', (d: Buffer) => safeSend(sender, 'term:data', id, d))
+    // 远端程序退出时服务器会先发 exit-status；连接断开时没有这一步
+    stream.on('exit', (code: number | null) => {
+      gotExit = true
+      exitCode = typeof code === 'number' ? code : null
+    })
+    stream.on('close', () => finish(gotExit ? '' : '连接已断开', !gotExit))
+    if (!opts.command) {
+      if (opts.cwd) stream.write(`cd -- ${q(opts.cwd)} && clear\r`)
+      if (opts.input) stream.write(opts.input.endsWith('\n') || opts.input.endsWith('\r') ? opts.input : opts.input + '\r')
+    }
+  }
+  client.on('error', (e) => finish(`连接错误：${e.message}`, true))
+  client.on('close', () => finish('连接已断开', !gotExit))
+  if (opts.command) client.exec(opts.command, { pty }, onStream)
+  else client.shell(pty, onStream)
+  return id
+}
+
+/** 电脑从睡眠中恢复后，旧的 TCP 连接多半已经失效：主动断开持久终端，让界面立即重连 */
+export function dropPersistentTerminals(): void {
+  for (const t of terms.values()) if (t.persistent) t.client.end()
+}
+
+export function writeTerminal(id: string, data: string): void {
+  terms.get(id)?.stream?.write(data)
+}
+
+export function resizeTerminal(id: string, cols: number, rows: number): void {
+  terms.get(id)?.stream?.setWindow(rows, cols, 0, 0)
+}
+
+export function closeTerminal(id: string): void {
+  const t = terms.get(id)
+  if (!t) return
+  terms.delete(id)
+  t.stream?.close()
+  t.client.end()
+}
+
+export function safeSend(wc: WebContents, channel: string, ...args: unknown[]): void {
+  if (!wc.isDestroyed()) wc.send(channel, ...args)
+}
+
+/** 用密码登录一次，把公钥追加到 authorized_keys */
+export async function deployPublicKey(hostId: string, publicKey: string, password: string): Promise<void> {
+  const line = publicKey.trim()
+  if (!/^(ssh-|ecdsa-|sk-)[\w@.-]+ [A-Za-z0-9+/=]+( .*)?$/.test(line)) throw new SshError('公钥格式不正确')
+  const c = await connect(hostId, { password, forcePassword: true })
+  try {
+    const script = `set -e
+umask 077
+mkdir -p "$HOME/.ssh"
+touch "$HOME/.ssh/authorized_keys"
+chmod 700 "$HOME/.ssh"
+chmod 600 "$HOME/.ssh/authorized_keys"
+grep -qxF ${q(line)} "$HOME/.ssh/authorized_keys" || echo ${q(line)} >> "$HOME/.ssh/authorized_keys"
+echo deployed
+`
+    const r = await execOn(c, 'sh -s', { stdin: script, timeoutMs: 15000 })
+    if (!r.stdout.includes('deployed')) throw new SshError(`写入 authorized_keys 失败：${r.stderr || r.stdout}`)
+  } finally {
+    c.end()
+  }
+}

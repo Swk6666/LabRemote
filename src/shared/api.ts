@@ -1,0 +1,171 @@
+// 预加载脚本暴露给界面的 API（window.api）
+import type {
+  ActiveForward,
+  ComposeProject,
+  ContainerInfo,
+  ContainerStats,
+  DiscoveryState,
+  ExecResult,
+  HostConfig,
+  ImageInfo,
+  LocalSettings,
+  MoonlightStatus,
+  ProbeResult,
+  PublicConfig,
+  SftpEntry,
+  Snippet,
+  SshKeyInfo,
+  SystemStats,
+  TermOpenOptions,
+  TermOpenResult,
+  TmuxSession,
+  TransferProgress
+} from './types'
+
+export type Unsubscribe = () => void
+export type ContainerAction = 'start' | 'stop' | 'restart' | 'pause' | 'unpause' | 'rm' | 'kill'
+export type ComposeAction = 'up' | 'stop' | 'restart' | 'down' | 'pull'
+
+export interface MoonlightState {
+  hostId: string
+  running: boolean
+  code?: number | null
+  error?: string
+}
+
+export interface ImportResult {
+  hosts: number
+}
+
+export interface Api {
+  platform: string
+  config: {
+    get(): Promise<PublicConfig>
+    saveHost(h: HostConfig): Promise<HostConfig>
+    deleteHost(id: string): Promise<void>
+    reorderHosts(ids: string[]): Promise<void>
+    resetHostKey(id: string): Promise<void>
+    setGlobalSnippets(s: Snippet[]): Promise<void>
+    onChanged(cb: (c: PublicConfig) => void): Unsubscribe
+  }
+  keys: {
+    generate(name: string): Promise<SshKeyInfo>
+    /** 弹出文件选择框；取消返回 null */
+    importFile(passphrase?: string): Promise<SshKeyInfo | null>
+    importText(name: string, privateKey: string, passphrase?: string): Promise<SshKeyInfo>
+    remove(id: string): Promise<void>
+    deploy(hostId: string, keyId: string, password: string): Promise<void>
+  }
+  settings: {
+    get(): Promise<LocalSettings>
+    update(patch: Partial<LocalSettings>): Promise<LocalSettings>
+    chooseMoonlight(): Promise<LocalSettings>
+    onChanged(cb: (s: LocalSettings) => void): Unsubscribe
+  }
+  sync: {
+    now(): Promise<string>
+    chooseDir(): Promise<string | null>
+    inspectDir(dir: string): Promise<{ exists: boolean; device?: string; updatedAt?: number }>
+    setup(dir: string, password: string): Promise<string>
+    disable(): Promise<void>
+    exportFile(password: string): Promise<string | null>
+    exportText(password: string): Promise<string>
+    importFile(password: string): Promise<ImportResult | null>
+    importText(text: string, password: string): Promise<ImportResult>
+    onStatus(cb: (msg: string) => void): Unsubscribe
+  }
+  ssh: {
+    test(hostId: string): Promise<string>
+    exec(hostId: string, command: string): Promise<ExecResult>
+    disconnect(hostId: string): Promise<void>
+  }
+  term: {
+    open(opts: TermOpenOptions): Promise<TermOpenResult>
+    write(id: string, data: string): void
+    resize(id: string, cols: number, rows: number): void
+    close(id: string): void
+    onData(cb: (id: string, data: Uint8Array) => void): Unsubscribe
+    /** lost=true 表示连接断开（持久终端会自动重连），false 表示远端程序正常结束 */
+    /** lost：连接断开（而不是远端程序退出）；code：远端程序的退出码 */
+    onExit(cb: (id: string, reason: string, lost: boolean, code: number | null) => void): Unsubscribe
+  }
+  tmux: {
+    list(hostId: string): Promise<{ available: boolean; sessions: TmuxSession[] }>
+    kill(hostId: string, name: string): Promise<void>
+    rename(hostId: string, from: string, to: string): Promise<void>
+    capture(hostId: string, name: string, lines?: number): Promise<string>
+  }
+  docker: {
+    containers(hostId: string): Promise<ContainerInfo[]>
+    stats(hostId: string): Promise<ContainerStats[]>
+    images(hostId: string): Promise<ImageInfo[]>
+    action(hostId: string, id: string, action: ContainerAction): Promise<string>
+    removeImage(hostId: string, id: string): Promise<string>
+    inspect(hostId: string, id: string): Promise<string>
+    composeList(hostId: string): Promise<ComposeProject[]>
+    composeCommand(hostId: string, project: ComposeProject, action: ComposeAction): Promise<string>
+    logsCommand(hostId: string, id: string): Promise<string>
+    shellCommand(hostId: string, id: string, user?: string): Promise<string>
+    pullCommand(hostId: string, image: string): Promise<string>
+  }
+  monitor: {
+    stats(hostId: string): Promise<SystemStats>
+  }
+  sftp: {
+    list(hostId: string, path: string): Promise<{ path: string; entries: SftpEntry[] }>
+    mkdir(hostId: string, path: string): Promise<void>
+    rename(hostId: string, from: string, to: string): Promise<void>
+    remove(hostId: string, paths: string[]): Promise<void>
+    /** 弹出选择框选择本地文件/文件夹上传 */
+    uploadDialog(hostId: string, remoteDir: string, folders: boolean): Promise<boolean>
+    uploadPaths(hostId: string, localPaths: string[], remoteDir: string): Promise<void>
+    /** 弹出选择框选择本地保存目录 */
+    downloadDialog(hostId: string, remotePaths: string[]): Promise<string | null>
+    readText(hostId: string, path: string): Promise<string>
+    writeText(hostId: string, path: string, content: string): Promise<void>
+    onProgress(cb: (p: TransferProgress) => void): Unsubscribe
+    /** 拖拽进窗口的本地文件的真实路径 */
+    pathForFile(file: File): string
+  }
+  forward: {
+    list(): Promise<ActiveForward[]>
+    start(hostId: string, forwardId: string): Promise<ActiveForward>
+    stop(hostId: string, forwardId: string): Promise<void>
+    open(hostId: string, forwardId: string): Promise<void>
+    openSunshineWeb(hostId: string): Promise<void>
+    onChanged(cb: (list: ActiveForward[]) => void): Unsubscribe
+  }
+  moonlight: {
+    status(): Promise<MoonlightStatus>
+    stream(hostId: string, app?: string): Promise<void>
+    pair(hostId: string): Promise<{ ok: boolean; manualPin?: string; message: string }>
+    listApps(hostId: string): Promise<{ paired: boolean; apps: string[]; output: string }>
+    sunshineApps(hostId: string): Promise<string[]>
+    restartSunshine(hostId: string): Promise<string>
+    onState(cb: (s: MoonlightState) => void): Unsubscribe
+    onPaired(cb: (s: { hostId: string; ok: boolean }) => void): Unsubscribe
+  }
+  net: {
+    probe(hostIds: string[]): Promise<ProbeResult[]>
+    wake(hostId: string): Promise<string>
+  }
+  discovery: {
+    /** 按指纹查找服务器的新 IP；ranges 留空则用默认范围（上次 IP 的 /24 + 主机设置里的额外范围） */
+    start(hostId: string, ranges?: string): Promise<DiscoveryState>
+    cancel(hostId: string): Promise<void>
+    states(): Promise<DiscoveryState[]>
+    /** 默认查找范围的文字说明 */
+    defaultRanges(hostId: string): Promise<string>
+    onState(cb: (s: DiscoveryState) => void): Unsubscribe
+  }
+  sys: {
+    openExternal(url: string): Promise<void>
+    writeSshConfig(): Promise<string>
+    sshCommand(hostId: string): Promise<string>
+    openSystemTerminal(hostId: string): Promise<void>
+    openVSCode(hostId: string, path?: string): Promise<void>
+    copy(text: string): Promise<void>
+    info(): Promise<{ version: string; platform: string; dataDir: string }>
+    openDataDir(): Promise<void>
+  }
+}

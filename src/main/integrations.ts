@@ -1,0 +1,180 @@
+// 与本机其他工具的集成：~/.ssh/config、系统终端、VS Code Remote-SSH
+import { app, shell } from 'electron'
+import { promises as fs, existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { spawn } from 'node:child_process'
+import type { HostConfig } from '../shared/types'
+import { store } from './store'
+
+const BEGIN = '# >>> LabRemote (自动生成，请勿手动修改本区块) >>>'
+const END = '# <<< LabRemote <<<'
+
+function sshDir(): string {
+  return join(homedir(), '.ssh')
+}
+
+function pathForConfig(p: string): string {
+  const s = process.platform === 'win32' ? p.replace(/\\/g, '/') : p
+  return /\s/.test(s) ? `"${s}"` : s
+}
+
+export function aliasOf(h: HostConfig): string {
+  if (h.alias?.trim()) return h.alias.trim()
+  const slug = h.name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  const prefix = store.getSettings().sshAliasPrefix || ''
+  return prefix + (slug || `lab-${h.id.slice(0, 4)}`)
+}
+
+function keysDir(): string {
+  return join(store.dataDir, 'keys')
+}
+
+/** 把私钥写到应用数据目录（权限 600），供系统 ssh / VS Code 使用 */
+async function writeKeyFiles(): Promise<Map<string, string>> {
+  const dir = keysDir()
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+  const map = new Map<string, string>()
+  for (const k of store.getFull().keys) {
+    const p = join(dir, `id_${k.id}`)
+    const content = k.privateKey.endsWith('\n') ? k.privateKey : k.privateKey + '\n'
+    await writeIfChanged(p, content)
+    await fs.chmod(p, 0o600).catch(() => {})
+    map.set(k.id, p)
+  }
+  return map
+}
+
+/** known_hosts：直接写入首次连接时记录的主机公钥，系统 ssh 不再询问 yes/no */
+async function writeKnownHosts(): Promise<string> {
+  const p = join(store.dataDir, 'known_hosts')
+  const lines = store
+    .getFull()
+    .hosts.filter((h) => h.hostKey && h.host)
+    .map((h) => `${(h.port || 22) === 22 ? h.host : `[${h.host}]:${h.port}`} ${h.hostKey}`)
+  await writeIfChanged(p, lines.join('\n') + '\n')
+  return p
+}
+
+function buildBlock(keyFiles: Map<string, string>, knownHosts: string): string {
+  const hosts = store.getFull().hosts
+  const out: string[] = [BEGIN]
+  for (const h of hosts) {
+    if (!h.host) continue
+    out.push(`Host ${aliasOf(h)}`)
+    out.push(`  HostName ${h.host}`)
+    out.push(`  Port ${h.port || 22}`)
+    if (h.username) out.push(`  User ${h.username}`)
+    if (h.auth === 'key' && h.keyId && keyFiles.get(h.keyId)) {
+      out.push(`  IdentityFile ${pathForConfig(keyFiles.get(h.keyId)!)}`)
+      out.push('  IdentitiesOnly yes')
+    }
+    if (h.jumpHostId) {
+      const j = hosts.find((x) => x.id === h.jumpHostId)
+      if (j) out.push(`  ProxyJump ${aliasOf(j)}`)
+    }
+    out.push(`  UserKnownHostsFile ${pathForConfig(knownHosts)} ~/.ssh/known_hosts`)
+    out.push('  ServerAliveInterval 30')
+    out.push('')
+  }
+  out.push(END)
+  return out.join('\n')
+}
+
+/** 内容没变就不写，避免每次配置变化都改动文件 */
+async function writeIfChanged(p: string, content: string): Promise<void> {
+  const old = existsSync(p) ? await fs.readFile(p, 'utf8').catch(() => null) : null
+  if (old !== content) await fs.writeFile(p, content, { mode: 0o600 })
+}
+
+/** 只有用户之前写入过（文件里已有本程序的区块）才更新，不会主动创建 */
+export async function refreshSshConfigIfManaged(): Promise<boolean> {
+  const file = join(sshDir(), 'config')
+  if (!existsSync(file)) return false
+  const text = await fs.readFile(file, 'utf8')
+  if (!text.includes(BEGIN) || !text.includes(END)) return false
+  await writeSshConfig()
+  return true
+}
+
+/** 更新 ~/.ssh/config 中由本程序管理的区块，不会改动其他内容 */
+export async function writeSshConfig(): Promise<string> {
+  const dir = sshDir()
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 })
+  const file = join(dir, 'config')
+  const keyFiles = await writeKeyFiles()
+  const known = await writeKnownHosts()
+  const block = buildBlock(keyFiles, known)
+  let text = existsSync(file) ? await fs.readFile(file, 'utf8') : ''
+  const start = text.indexOf(BEGIN)
+  const end = text.indexOf(END)
+  if (start >= 0 && end > start) {
+    text = text.slice(0, start) + block + text.slice(end + END.length)
+  } else {
+    // 放在文件开头，保证优先于用户已有的通配规则（如 Host *）
+    if (text && !existsSync(file + '.labremote-backup')) await fs.writeFile(file + '.labremote-backup', text, { mode: 0o600 })
+    text = block + '\n\n' + text
+  }
+  await writeIfChanged(file, text)
+  return file
+}
+
+export async function sshCommand(hostId: string): Promise<string> {
+  await writeSshConfig()
+  return `ssh ${aliasOf(store.getHost(hostId))}`
+}
+
+function which(cmd: string): boolean {
+  const paths = (process.env.PATH ?? '').split(process.platform === 'win32' ? ';' : ':')
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
+  return paths.some((p) => exts.some((e) => existsSync(join(p, cmd + e))))
+}
+
+/** 在系统自带终端里打开 ssh */
+export async function openSystemTerminal(hostId: string): Promise<void> {
+  const cmd = await sshCommand(hostId)
+  if (process.platform === 'darwin') {
+    spawn('osascript', ['-e', `tell application "Terminal" to do script "${cmd}"`, '-e', 'tell application "Terminal" to activate'], {
+      detached: true,
+      stdio: 'ignore'
+    }).unref()
+    return
+  }
+  if (process.platform === 'win32') {
+    if (which('wt')) spawn('wt', ['new-tab', 'ssh', aliasOf(store.getHost(hostId))], { detached: true, stdio: 'ignore', shell: true }).unref()
+    else spawn('cmd.exe', ['/c', 'start', 'cmd.exe', '/k', cmd], { detached: true, stdio: 'ignore' }).unref()
+    return
+  }
+  const alias = aliasOf(store.getHost(hostId))
+  const terms: [string, string[]][] = [
+    ['x-terminal-emulator', ['-e', `ssh ${alias}`]],
+    ['gnome-terminal', ['--', 'ssh', alias]],
+    ['konsole', ['-e', 'ssh', alias]],
+    ['xfce4-terminal', ['-e', `ssh ${alias}`]],
+    ['kitty', ['ssh', alias]],
+    ['alacritty', ['-e', 'ssh', alias]],
+    ['xterm', ['-e', 'ssh', alias]]
+  ]
+  for (const [t, args] of terms) {
+    if (which(t)) {
+      spawn(t, args, { detached: true, stdio: 'ignore' }).unref()
+      return
+    }
+  }
+  throw new Error('没有找到可用的终端程序')
+}
+
+/** 用 VS Code Remote-SSH 打开服务器上的目录 */
+export async function openVSCode(hostId: string, path?: string): Promise<void> {
+  await writeSshConfig()
+  const h = store.getHost(hostId)
+  const dir = path || h.defaultDir || `/home/${h.username}`
+  await shell.openExternal(`vscode://vscode-remote/ssh-remote+${encodeURIComponent(aliasOf(h))}${dir.startsWith('/') ? dir : '/' + dir}?windowId=_blank`)
+}
+
+export function appInfo(): { version: string; platform: string; dataDir: string } {
+  return { version: app.getVersion(), platform: process.platform, dataDir: store.dataDir }
+}

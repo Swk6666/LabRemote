@@ -1,0 +1,101 @@
+import { app, BrowserWindow, Menu, powerMonitor, shell, type MenuItemConstructorOptions } from 'electron'
+import { join } from 'node:path'
+import { store } from './store'
+import { registerIpc } from './ipc'
+import { initSync } from './sync'
+import { dropAll, dropPersistentTerminals } from './ssh'
+import { stopAll } from './forward'
+
+let mainWindow: BrowserWindow | null = null
+
+// 可通过环境变量指定数据目录（便携模式 / 测试用）
+if (process.env['LABREMOTE_USER_DATA']) app.setPath('userData', process.env['LABREMOTE_USER_DATA'])
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1320,
+    height: 840,
+    minWidth: 980,
+    minHeight: 620,
+    show: false,
+    title: 'LabRemote',
+    backgroundColor: '#14161b',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+  mainWindow.once('ready-to-show', () => mainWindow?.show())
+  // 外部链接一律用系统浏览器打开，应用窗口本身不跳转
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  mainWindow.webContents.on('will-navigate', (e, url) => {
+    if (url !== mainWindow?.webContents.getURL()) e.preventDefault()
+  })
+  if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
+    void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+  mainWindow.on('closed', () => (mainWindow = null))
+}
+
+function buildMenu(): void {
+  const template: MenuItemConstructorOptions[] = [
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+    { role: 'editMenu' },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'reload', label: '重新加载' },
+        { role: 'toggleDevTools', label: '开发者工具' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: '全屏' }
+      ]
+    },
+    { role: 'windowMenu' }
+  ]
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.focus()
+    }
+  })
+
+  app.whenReady().then(() => {
+    store.init()
+    registerIpc()
+    initSync()
+    buildMenu()
+    createWindow()
+    // 睡眠唤醒后旧连接大多已失效，让 tmux 终端立即重连而不是等保活超时
+    powerMonitor.on('resume', () => dropPersistentTerminals())
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  })
+
+  app.on('before-quit', () => {
+    stopAll()
+    dropAll()
+  })
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+}

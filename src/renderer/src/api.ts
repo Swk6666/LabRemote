@@ -1,0 +1,85 @@
+import type { Api } from '../../shared/api'
+
+declare global {
+  interface Window {
+    api: Api
+  }
+}
+
+export const api: Api = window.api
+
+// 所有终端共用一个数据订阅，按终端 id 分发；在处理函数注册前到达的数据先缓存
+type DataFn = (d: Uint8Array) => void
+type ExitFn = (reason: string, lost: boolean, code: number | null) => void
+const dataHandlers = new Map<string, DataFn>()
+const exitHandlers = new Map<string, ExitFn>()
+const pendingData = new Map<string, Uint8Array[]>()
+const pendingExit = new Map<string, [string, boolean, number | null]>()
+
+api.term.onData((id, data) => {
+  const h = dataHandlers.get(id)
+  if (h) h(data)
+  else {
+    const list = pendingData.get(id) ?? []
+    list.push(data)
+    pendingData.set(id, list)
+  }
+})
+api.term.onExit((id, reason, lost, code) => {
+  const h = exitHandlers.get(id)
+  if (h) h(reason, !!lost, code ?? null)
+  else pendingExit.set(id, [reason, !!lost, code ?? null])
+})
+
+export function subscribeTerm(id: string, onData: DataFn, onExit: ExitFn): () => void {
+  dataHandlers.set(id, onData)
+  exitHandlers.set(id, onExit)
+  for (const d of pendingData.get(id) ?? []) onData(d)
+  pendingData.delete(id)
+  const pe = pendingExit.get(id)
+  if (pe) {
+    pendingExit.delete(id)
+    onExit(pe[0], pe[1], pe[2])
+  }
+  return () => {
+    dataHandlers.delete(id)
+    exitHandlers.delete(id)
+  }
+}
+
+export function formatBytes(n: number, digits = 1): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)))
+  return `${(n / 1024 ** i).toFixed(i === 0 ? 0 : digits)} ${units[i]}`
+}
+
+export function formatDuration(sec: number): string {
+  const d = Math.floor(sec / 86400)
+  const h = Math.floor((sec % 86400) / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  if (d) return `${d} 天 ${h} 小时`
+  if (h) return `${h} 小时 ${m} 分`
+  return `${m} 分钟`
+}
+
+/** 相对时间：刚刚 / 5 分钟前 / 3 小时前 / 2 天前 */
+export function formatAgo(ms: number): string {
+  if (!ms) return '-'
+  const sec = Math.max(0, (Date.now() - ms) / 1000)
+  if (sec < 60) return '刚刚'
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`
+  return `${Math.floor(sec / 86400)} 天前`
+}
+
+export function formatTime(ms: number): string {
+  if (!ms) return '-'
+  const d = new Date(ms)
+  const pad = (x: number): string => String(x).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+export function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
