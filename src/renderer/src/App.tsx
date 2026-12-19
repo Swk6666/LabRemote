@@ -66,6 +66,18 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   // 查找新 IP 的进度；找到后提示并立即重新检测
   const refreshRef = useRef(refreshProbes)
   refreshRef.current = refreshProbes
+  // 连接时自动换了线路：重新检测，让界面显示的线路跟上
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const off = api.net.onRouteChanged(() => {
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(() => refreshRef.current(), 500)
+    })
+    return () => {
+      off()
+      if (timer) clearTimeout(timer)
+    }
+  }, [])
   useEffect(() => {
     void api.discovery.states().then((list) => setDiscovery(Object.fromEntries(list.map((s) => [s.hostId, s]))))
     return api.discovery.onState((s) => {

@@ -72,6 +72,10 @@ export interface HostConfig {
   discoverRanges?: string
   /** 服务器用过的 IP（最近的在前），查找时优先尝试 */
   knownIps?: string[]
+  /** 备用线路：校外时用的 IPv6 / Tailscale / ZeroTier 地址，或手动添加的地址（主地址 host 连不上时自动切换） */
+  routes?: HostRoute[]
+  /** 连上服务器后自动记录它的 IPv6 / Tailscale / ZeroTier 地址作为备用线路，默认开启 */
+  autoRoutes?: boolean
   /** 默认打开的目录 */
   defaultDir?: string
   /** Wake-on-LAN */
@@ -125,15 +129,54 @@ export interface ExecResult {
   stderr: string
 }
 
+/**
+ * 线路类型：lan 是主机设置里的主地址；jump 是经跳板机；其余是备用线路。
+ * 自动选择的优先级：lan > ipv6 > tailscale > zerotier > custom > jump
+ */
+export type RouteKind = 'lan' | 'ipv6' | 'tailscale' | 'zerotier' | 'custom' | 'jump'
+
+/** 主机的备用线路（主地址和跳板机不在这里） */
+export interface HostRoute {
+  id: string
+  kind: Exclude<RouteKind, 'lan' | 'jump'>
+  address: string
+  /** 不填则和主地址的 SSH 端口相同 */
+  port?: number
+  /** 手动添加时的名字，例如「学校 VPN」 */
+  label?: string
+  /** 连上服务器后自动读取到的（每次连上会刷新）；手动添加的为 false */
+  auto?: boolean
+  learnedAt?: number
+}
+
+/** 一条线路这次的检测结果 */
+export interface RouteStatus {
+  id: string
+  kind: RouteKind
+  label: string
+  address: string
+  port: number
+  /** SSH 端口连接耗时；null 表示不通。经跳板机时是跳板机本身的耗时 */
+  latency: number | null
+  /** 读取主机公钥核对的结果；mismatch 表示这个地址上现在是别的机器，不会使用 */
+  identity?: 'ok' | 'mismatch'
+  auto?: boolean
+}
+
 export interface ProbeResult {
   hostId: string
+  /** 当前选用线路的耗时；null 表示所有线路都不通 */
   ssh: number | null
   sunshine: number | null
   checkedAt: number
-  /** 这次检测的地址（检测期间地址可能被改掉） */
+  /** 这次检测的主地址（检测期间地址可能被改掉） */
   address?: string
-  /** 端口能连上时，对方是不是我们的服务器（按主机指纹）；'mismatch' 说明这个 IP 现在是别的机器 */
+  /** 主地址：端口能连上时，对方是不是我们的服务器（按主机指纹）；'mismatch' 说明这个 IP 现在是别的机器 */
   identity?: 'ok' | 'mismatch'
+  /** 当前选用的线路 id（'lan' / 'jump' / 备用线路 id） */
+  route?: string
+  /** 所有线路的检测结果，按优先级排列 */
+  routes?: RouteStatus[]
 }
 
 /** 按主机指纹查找服务器新 IP 的状态 */
@@ -358,6 +401,8 @@ export function emptyHost(): HostConfig {
     tmux: true,
     autoDiscover: true,
     knownIps: [],
+    routes: [],
+    autoRoutes: true,
     moonlight: { ...DEFAULT_MOONLIGHT },
     sunshine: { ...DEFAULT_SUNSHINE },
     forwards: [],

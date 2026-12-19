@@ -9,7 +9,7 @@ import { Notification } from 'electron'
 import type { DiscoveryState, HostConfig, ProbeResult } from '../shared/types'
 import { store } from './store'
 import { dropShared, fingerprintOf, sshEvents } from './ssh'
-import { tcpProbe } from './net-tools'
+import { tcpProbe } from './tcp'
 
 export const discoveryEvents = new EventEmitter()
 
@@ -290,6 +290,38 @@ async function run(live: HostConfig, list: number[], rangeText: string, opts: Di
   return state
 }
 
+/**
+ * 不用扫描就知道了新 IP（经备用线路连上服务器，直接读到了它的地址）：和查找到时一样更新，并通知界面
+ */
+export function adoptIp(hostId: string, ip: string, oldIp: string, how: string): void {
+  if (jobs.has(hostId)) cancel(hostId)
+  applyNewIp(hostId, ip, oldIp)
+  const h = store.getHost(hostId)
+  const now = Date.now()
+  emit({
+    hostId,
+    status: 'found',
+    trigger: 'auto',
+    reason: 'offline',
+    ranges: '',
+    total: 0,
+    scanned: 0,
+    sshHosts: 0,
+    oldIp,
+    foundIp: ip,
+    message: `${how}：${oldIp} → ${ip}，已自动更新${store.getSettings().syncDir ? '，并会同步到其他电脑' : ''}`,
+    startedAt: now,
+    finishedAt: now
+  })
+  if (Notification.isSupported()) new Notification({ title: `「${h.name}」的 IP 变了`, body: `${oldIp} → ${ip}，已自动更新配置` }).show()
+}
+
+/** 主地址最近一次核对指纹的结果（线路规划用） */
+export function lanIdentity(hostId: string, address: string): 'ok' | 'mismatch' | undefined {
+  const w = watches.get(hostId)
+  return w && w.identityHost === address ? w.identity : undefined
+}
+
 /** 更新主机地址：旧 IP 记入 knownIps，Moonlight 单独填的同一地址也一起改 */
 function applyNewIp(hostId: string, ip: string, oldIp: string): void {
   const cur = store.getHost(hostId)
@@ -314,6 +346,8 @@ interface Watch {
   nextAutoAt: number
   /** 正在读取主机公钥，避免同一台主机并发检查 */
   checking?: boolean
+  /** 上次检测时有备用线路能用（那样就不扫描网段） */
+  altOk?: boolean
 }
 const watches = new Map<string, Watch>()
 
@@ -343,12 +377,12 @@ function maybeAuto(h: HostConfig, addr: string, w: Watch, reason: 'offline' | 'm
 }
 
 /**
- * 每次在线检测后调用：
+ * 每次在线检测后调用（opts.altOk：有指纹核对过的备用线路能连上）：
  * - 连续检测不到 → 自动查找
  * - 端口能连上，但刚从离线恢复 / 第一次检测 / 地址变了 / 距上次确认超过 10 分钟 → 读一次主机公钥，确认对方真的是我们的服务器；
  *   不是的话（IP 被分给了别的机器）→ 标记 mismatch 并自动查找
  */
-export async function observe(r: ProbeResult): Promise<ProbeResult> {
+export async function observe(r: ProbeResult, opts: { altOk?: boolean } = {}): Promise<ProbeResult> {
   let h: HostConfig
   try {
     h = store.getHost(r.hostId)
@@ -359,6 +393,7 @@ export async function observe(r: ProbeResult): Promise<ProbeResult> {
   // 检测期间地址被改了（例如刚找到新 IP）：这次结果属于旧地址，不再处理
   if (h.jumpHostId || !isIPv4(addr) || (r.address !== undefined && r.address !== addr)) return r
   const w = watchOf(h.id)
+  w.altOk = !!opts.altOk
   const current = (): boolean => {
     try {
       return store.getHost(r.hostId).host === addr && watches.get(r.hostId) === w
@@ -388,14 +423,15 @@ export async function observe(r: ProbeResult): Promise<ProbeResult> {
     }
     if (!current()) return r
     if (w.identityHost === addr && w.identity) r.identity = w.identity
-    if (r.identity === 'mismatch') maybeAuto(h, addr, w, 'mismatch')
+    // 有备用线路能连上时不扫描网段：routes.ts 会经那条线路直接读服务器的新地址
+    if (r.identity === 'mismatch' && !opts.altOk) maybeAuto(h, addr, w, 'mismatch')
     else if (r.identity === 'ok') {
       w.backoff = 0
       w.nextAutoAt = 0
     }
   } else {
     w.fails++
-    if (w.fails >= OFFLINE_PROBES_BEFORE_SCAN) maybeAuto(h, addr, w, 'offline')
+    if (w.fails >= OFFLINE_PROBES_BEFORE_SCAN && !opts.altOk) maybeAuto(h, addr, w, 'offline')
   }
   w.wasOnline = r.ssh !== null
   return r
@@ -415,6 +451,6 @@ export function initDiscovery(): void {
     w.identity = 'mismatch'
     w.identityHost = address
     w.identityAt = Date.now()
-    maybeAuto(h, address, w, 'mismatch')
+    if (!w.altOk) maybeAuto(h, address, w, 'mismatch')
   })
 }

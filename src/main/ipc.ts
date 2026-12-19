@@ -10,6 +10,7 @@ import * as fwd from './forward'
 import * as moon from './moonlight'
 import * as sunshine from './sunshine'
 import * as netTools from './net-tools'
+import * as routes from './routes'
 import * as keys from './keys'
 import * as sync from './sync'
 import * as integ from './integrations'
@@ -226,13 +227,14 @@ export function registerIpc(): void {
 
   // ---- 网络 ----
   handle('net:probe', (_e, ids: string[]) =>
-    Promise.all(ids.map((id) => netTools.probeHost(id).then(discovery.observe).catch(() => null))).then((r) => r.filter(Boolean))
+    Promise.all(ids.map((id) => routes.probe(id).catch(() => null))).then((r) => r.filter(Boolean))
   )
   handle('discovery:start', (_e, hostId: string, ranges?: string) => discovery.discover(hostId, { ranges, trigger: 'manual', reason: 'manual' }))
   handle('discovery:cancel', (_e, hostId: string) => discovery.cancel(hostId))
   handle('discovery:states', () => discovery.states())
   handle('discovery:defaultRanges', (_e, hostId: string) => discovery.defaultRangeText(store.getHost(hostId)))
   handle('net:wake', (_e, hostId: string) => netTools.wake(hostId))
+  handle('net:learnRoutes', (_e, hostId: string) => routes.learnNow(hostId))
 
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {
@@ -257,10 +259,15 @@ export function registerIpc(): void {
   moon.moonlightEvents.on('paired', (s) => broadcast('moonlight:paired', s))
   discovery.discoveryEvents.on('state', (s) => broadcast('discovery:state', s))
   discovery.initDiscovery()
+  routes.initRoutes()
+  routes.routeEvents.on('changed', (hostId: string) => broadcast('net:routeChanged', hostId))
   // 已经写入过 ~/.ssh/config 的话，主机地址等变化（包括从其他电脑同步过来的）自动更新那个区块，ssh lab 一直可用
   let sshCfgTimer: ReturnType<typeof setTimeout> | null = null
-  store.on('config-changed', () => {
+  const refreshSshCfg = (): void => {
     if (sshCfgTimer) clearTimeout(sshCfgTimer)
     sshCfgTimer = setTimeout(() => void integ.refreshSshConfigIfManaged().catch((e) => console.error('更新 ~/.ssh/config 失败', e)), 1000)
-  })
+  }
+  store.on('config-changed', refreshSshCfg)
+  // 线路变了（例如离开校园网后改用 Tailscale）：ssh 别名的 HostName 跟着改
+  routes.routeEvents.on('active', refreshSshCfg)
 }

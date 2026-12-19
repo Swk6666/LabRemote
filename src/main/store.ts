@@ -157,6 +157,10 @@ class Store extends EventEmitter {
     delete host.hostKey
     if (old?.hostKeyFingerprint) host.hostKeyFingerprint = old.hostKeyFingerprint
     if (old?.hostKey) host.hostKey = old.hostKey
+    // 自动记录的线路由连接过程维护（编辑框打开期间可能刚更新过），界面只管手动添加的；关掉自动记录就一起清掉
+    const manual = (host.routes ?? []).filter((r) => !r.auto && r.address?.trim())
+    const auto = host.autoRoutes === false ? [] : (old?.routes ?? []).filter((r) => r.auto)
+    host.routes = [...auto, ...manual]
     const idx = this.config.hosts.findIndex((h) => h.id === host.id)
     // 整体替换，这样界面上清空的可选字段（如跳板机）也会真正被删除
     if (idx >= 0) this.config.hosts[idx] = host
@@ -290,7 +294,7 @@ function maskHost(h: HostConfig): HostConfig {
 /** 补齐旧版本或外部导入配置中缺失的字段 */
 export function normalizeConfig(c: Partial<FullConfig>): FullConfig {
   const cfg: FullConfig = { ...emptyConfig(), ...c, version: 1 }
-  const hostDefaults: Partial<HostConfig> = { port: 22, auth: 'key', dockerCmd: 'docker', tmux: true, autoDiscover: true, knownIps: [], forwards: [], snippets: [] }
+  const hostDefaults: Partial<HostConfig> = { port: 22, auth: 'key', dockerCmd: 'docker', tmux: true, autoDiscover: true, knownIps: [], routes: [], autoRoutes: true, forwards: [], snippets: [] }
   cfg.hosts = (cfg.hosts ?? []).map((h) => ({
     ...hostDefaults,
     ...h,

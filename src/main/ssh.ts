@@ -3,13 +3,52 @@ import { Client, type ClientChannel, type ConnectConfig } from 'ssh2'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
-import type { ExecResult, HostConfig, TermOpenOptions } from '../shared/types'
+import type { ExecResult, HostConfig, RouteKind, TermOpenOptions } from '../shared/types'
 import { store } from './store'
 
-export class SshError extends Error {}
+export class SshError extends Error {
+  /** 换一条线路可能就好了（网络不通、超时、指纹不符）；认证失败、私钥有问题这类换线路也没用 */
+  retryable = false
+}
 
-/** hostKeyMismatch(hostId, address)：连接时发现主机指纹和记录不符（IP 可能已经分给了别的机器） */
+function retryable(msg: string): SshError {
+  const e = new SshError(msg)
+  e.retryable = true
+  return e
+}
+
+/**
+ * 事件：
+ * - hostKeyMismatch(hostId, address)：经主地址连接时发现主机指纹和记录不符（IP 可能已经分给了别的机器）
+ * - connected(hostId, target)：经某条线路连上了
+ * - connectFailed(hostId, target, mismatch, retryable)：某条线路没连上（mismatch：那个地址上是别的机器；
+ *   retryable=false：认证失败这类和线路无关的错误）
+ */
 export const sshEvents = new EventEmitter()
+
+/** 连接目标：主地址、备用线路，或经跳板机 */
+export interface ConnectTarget {
+  id: string
+  kind: RouteKind
+  address: string
+  port: number
+}
+
+/** 线路规划：返回按顺序尝试的目标。由 routes.ts 注册，没有注册时只用主地址（或跳板机） */
+type Planner = (hostId: string) => Promise<ConnectTarget[]>
+let planner: Planner | null = null
+export function setRoutePlanner(p: Planner): void {
+  planner = p
+}
+
+export function defaultTargets(h: HostConfig): ConnectTarget[] {
+  return [{ id: h.jumpHostId ? 'jump' : 'lan', kind: h.jumpHostId ? 'jump' : 'lan', address: h.host, port: h.port || 22 }]
+}
+
+/** IPv6 地址加方括号，方便放进「地址:端口」 */
+export function hostPort(address: string, port: number): string {
+  return `${address.includes(':') ? `[${address}]` : address}:${port}`
+}
 
 export function fingerprintOf(key: Buffer): string {
   return 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
@@ -24,18 +63,19 @@ function keyTypeOf(key: Buffer): string {
   }
 }
 
-function translateError(e: Error & { level?: string; code?: string }, host: HostConfig): Error {
+function translateError(e: Error & { level?: string; code?: string }, host: HostConfig, t: ConnectTarget): Error {
   const msg = e.message || String(e)
+  const where = hostPort(t.address, t.port)
   if (e.level === 'client-authentication' || /authentication methods failed/i.test(msg))
-    return new SshError(`认证失败：${host.username}@${host.host}。请检查用户名、密钥或密码`)
-  if (e.code === 'ECONNREFUSED') return new SshError(`连接被拒绝：${host.host}:${host.port} 上没有运行 SSH 服务`)
-  if (e.code === 'EHOSTUNREACH' || e.code === 'ENETUNREACH') return new SshError(`网络不可达：${host.host}`)
-  if (e.code === 'ENOTFOUND') return new SshError(`无法解析主机名：${host.host}`)
+    return new SshError(`认证失败：${host.username}@${t.address}。请检查用户名、密钥或密码`)
+  if (e.code === 'ECONNREFUSED') return retryable(`连接被拒绝：${where} 上没有运行 SSH 服务`)
+  if (e.code === 'EHOSTUNREACH' || e.code === 'ENETUNREACH') return retryable(`网络不可达：${t.address}`)
+  if (e.code === 'ENOTFOUND') return retryable(`无法解析主机名：${t.address}`)
   if (e.code === 'ETIMEDOUT' || /Timed out while waiting for handshake/i.test(msg))
-    return new SshError(`连接超时：${host.host}:${host.port}（服务器可能没开机，或不在同一网络）`)
+    return retryable(`连接超时：${where}（服务器可能没开机，或不在同一网络）`)
   if (/Cannot parse privateKey|Encrypted private OpenSSH key detected/i.test(msg))
     return new SshError('私钥无法解析：如果私钥有密码，请在密钥管理中重新导入并填写密码')
-  return new SshError(msg)
+  return retryable(msg)
 }
 
 interface ConnectOverrides {
@@ -47,15 +87,40 @@ interface ConnectOverrides {
   keepaliveCountMax?: number
 }
 
-/** 建立一条新的 SSH 连接 */
+/**
+ * 建立一条新的 SSH 连接。有多条线路时按规划的顺序尝试：
+ * 网络不通、超时、指纹不符就换下一条；认证失败这类换线路也没用的错误直接报出来。
+ */
 export async function connect(hostId: string, overrides: ConnectOverrides = {}): Promise<Client> {
   const host = store.getHost(hostId)
   if (!host.host) throw new SshError('主机地址为空')
+  const targets = planner ? await planner(hostId) : defaultTargets(host)
+  let lastErr: unknown = null
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i]
+    const last = i === targets.length - 1
+    try {
+      const c = await connectTo(hostId, t, overrides, last ? 15000 : 8000)
+      sshEvents.emit('connected', hostId, t)
+      return c
+    } catch (e) {
+      lastErr = e
+      const mismatch = e instanceof SshError && /主机指纹不匹配/.test(e.message)
+      const canRetry = e instanceof SshError && e.retryable
+      sshEvents.emit('connectFailed', hostId, t, mismatch, canRetry)
+      if (!canRetry || last) break
+    }
+  }
+  throw lastErr
+}
+
+async function connectTo(hostId: string, t: ConnectTarget, overrides: ConnectOverrides, readyTimeout: number): Promise<Client> {
+  const host = store.getHost(hostId)
   const cfg: ConnectConfig = {
-    host: host.host,
-    port: host.port || 22,
+    host: t.address,
+    port: t.port,
     username: host.username,
-    readyTimeout: 15000,
+    readyTimeout,
     keepaliveInterval: overrides.keepaliveInterval ?? 15000,
     keepaliveCountMax: overrides.keepaliveCountMax ?? 4
   }
@@ -88,12 +153,14 @@ export async function connect(hostId: string, overrides: ConnectOverrides = {}):
     return false
   }
 
-  if (host.jumpHostId) {
+  if (t.kind === 'jump') {
+    if (!host.jumpHostId) throw new SshError('没有设置跳板机')
     if (host.jumpHostId === hostId) throw new SshError('跳板机不能是自己')
     const jump = await getShared(host.jumpHostId)
+    cfg.host = undefined
     cfg.sock = await new Promise<ClientChannel>((resolve, reject) =>
       jump.forwardOut('127.0.0.1', 0, host.host, host.port || 22, (err, stream) =>
-        err ? reject(new SshError(`跳板机无法连到 ${host.host}:${host.port}：${err.message}`)) : resolve(stream)
+        err ? reject(retryable(`跳板机无法连到 ${hostPort(host.host, host.port || 22)}：${err.message}`)) : resolve(stream)
       )
     )
   }
@@ -111,14 +178,14 @@ export async function connect(hostId: string, overrides: ConnectOverrides = {}):
     client.on('error', (e) => {
       if (ready) return
       if (mismatch) {
-        if (!host.jumpHostId) sshEvents.emit('hostKeyMismatch', hostId, host.host)
+        if (t.kind === 'lan') sshEvents.emit('hostKeyMismatch', hostId, t.address)
         reject(
-          new SshError(
-            `主机指纹不匹配！记录的是 ${mismatch.expected}，现在是 ${mismatch.actual}。` +
+          retryable(
+            `主机指纹不匹配！${hostPort(t.address, t.port)} 上记录的是 ${mismatch.expected}，现在是 ${mismatch.actual}。` +
               '可能连到了别的机器（IP 被重新分配），或者服务器重装了系统。确认无误后可在主机设置里「重置指纹」。'
           )
         )
-      } else reject(translateError(e, host))
+      } else reject(translateError(e, host, t))
     })
     client.connect(cfg)
   })

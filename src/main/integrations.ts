@@ -6,6 +6,7 @@ import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
 import type { HostConfig } from '../shared/types'
 import { store } from './store'
+import { activeRoute, candidates, ensureFresh } from './routes'
 
 const BEGIN = '# >>> LabRemote (自动生成，请勿手动修改本区块) >>>'
 const END = '# <<< LabRemote <<<'
@@ -48,13 +49,18 @@ async function writeKeyFiles(): Promise<Map<string, string>> {
   return map
 }
 
-/** known_hosts：直接写入首次连接时记录的主机公钥，系统 ssh 不再询问 yes/no */
+const knownName = (address: string, port: number): string => (port === 22 ? address : `[${address}]:${port}`)
+
+/** known_hosts：直接写入首次连接时记录的主机公钥，系统 ssh 不再询问 yes/no（每条线路的地址都写上） */
 async function writeKnownHosts(): Promise<string> {
   const p = join(store.dataDir, 'known_hosts')
   const lines = store
     .getFull()
     .hosts.filter((h) => h.hostKey && h.host)
-    .map((h) => `${(h.port || 22) === 22 ? h.host : `[${h.host}]:${h.port}`} ${h.hostKey}`)
+    .flatMap((h) => {
+      const names = new Set(candidates(h).filter((c) => c.kind !== 'jump').map((c) => knownName(c.address, c.port)))
+      return [...names].map((n) => `${n} ${h.hostKey}`)
+    })
   await writeIfChanged(p, lines.join('\n') + '\n')
   return p
 }
@@ -64,15 +70,18 @@ function buildBlock(keyFiles: Map<string, string>, knownHosts: string): string {
   const out: string[] = [BEGIN]
   for (const h of hosts) {
     if (!h.host) continue
+    // 跟着当前线路走：主地址连不上时写 IPv6 / Tailscale 地址；还没检测过就按设置（主地址，有跳板机就经跳板机）
+    const r = activeRoute(h.id)
+    const direct = r && r.kind !== 'jump' ? r : null
     out.push(`Host ${aliasOf(h)}`)
-    out.push(`  HostName ${h.host}`)
-    out.push(`  Port ${h.port || 22}`)
+    out.push(`  HostName ${direct ? direct.address : h.host}`)
+    out.push(`  Port ${direct ? direct.port : h.port || 22}`)
     if (h.username) out.push(`  User ${h.username}`)
     if (h.auth === 'key' && h.keyId && keyFiles.get(h.keyId)) {
       out.push(`  IdentityFile ${pathForConfig(keyFiles.get(h.keyId)!)}`)
       out.push('  IdentitiesOnly yes')
     }
-    if (h.jumpHostId) {
+    if (h.jumpHostId && !direct) {
       const j = hosts.find((x) => x.id === h.jumpHostId)
       if (j) out.push(`  ProxyJump ${aliasOf(j)}`)
     }
@@ -122,8 +131,15 @@ export async function writeSshConfig(): Promise<string> {
   return file
 }
 
-export async function sshCommand(hostId: string): Promise<string> {
+/** 打开外部程序前确认当前线路（包括跳板机的），再写 ~/.ssh/config */
+async function prepare(hostId: string): Promise<void> {
+  const h = store.getHost(hostId)
+  await Promise.all([ensureFresh(hostId), h.jumpHostId ? ensureFresh(h.jumpHostId) : Promise.resolve()])
   await writeSshConfig()
+}
+
+export async function sshCommand(hostId: string): Promise<string> {
+  await prepare(hostId)
   return `ssh ${aliasOf(store.getHost(hostId))}`
 }
 
@@ -169,7 +185,7 @@ export async function openSystemTerminal(hostId: string): Promise<void> {
 
 /** 用 VS Code Remote-SSH 打开服务器上的目录 */
 export async function openVSCode(hostId: string, path?: string): Promise<void> {
-  await writeSshConfig()
+  await prepare(hostId)
   const h = store.getHost(hostId)
   const dir = path || h.defaultDir || `/home/${h.username}`
   await shell.openExternal(`vscode://vscode-remote/ssh-remote+${encodeURIComponent(aliasOf(h))}${dir.startsWith('/') ? dir : '/' + dir}?windowId=_blank`)

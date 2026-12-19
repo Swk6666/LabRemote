@@ -146,8 +146,13 @@ export interface Api {
     onPaired(cb: (s: { hostId: string; ok: boolean }) => void): Unsubscribe
   }
   net: {
+    /** 检测所有线路并选出当前使用的线路 */
     probe(hostIds: string[]): Promise<ProbeResult[]>
     wake(hostId: string): Promise<string>
+    /** 连上服务器读取它的 IPv6 / Tailscale / ZeroTier 地址，记为备用线路；返回说明文字 */
+    learnRoutes(hostId: string): Promise<string>
+    /** 当前线路变了（例如连接时自动换了线路） */
+    onRouteChanged(cb: (hostId: string) => void): () => void
   }
   discovery: {
     /** 按指纹查找服务器的新 IP；ranges 留空则用默认范围（上次 IP 的 /24 + 主机设置里的额外范围） */

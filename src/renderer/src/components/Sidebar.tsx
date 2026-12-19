@@ -1,6 +1,7 @@
 import { useApp } from '../context'
 import { AppIcon, Icon, Tile } from './ui'
 import { formatTime } from '../api'
+import { hostStatus } from '../hostStatus'
 
 /** 侧边栏主机图标的颜色：按 id 固定一种，多台主机时容易区分 */
 const AVATAR_COLORS = ['blue', 'indigo', 'teal', 'purple', 'orange', 'pink', 'green']
@@ -22,17 +23,18 @@ export function Sidebar() {
       <div className="host-list">
         {config.hosts.map((h) => {
           const p = probes[h.id]
-          const online = p?.ssh != null
-          const mismatch = online && p?.identity === 'mismatch'
+          const st = hostStatus(h, p)
           const scanning = discovery[h.id]?.status === 'scanning'
-          const dot = scanning ? 'warn pulse' : mismatch ? 'bad' : !p ? 'unknown' : online ? 'on' : h.jumpHostId ? 'unknown' : 'off'
+          const dot = scanning ? 'warn pulse' : st.mismatch ? 'bad' : !p ? 'unknown' : st.online ? (st.fallback ? 'alt' : 'on') : 'off'
           const dotTitle = scanning
             ? '正在按主机指纹查找新 IP'
-            : mismatch
+            : st.mismatch
               ? '这个 IP 上现在是另一台机器'
-              : online
-                ? `SSH 延迟 ${p!.ssh} ms`
-                : '离线或无法直接探测'
+              : st.online
+                ? `${st.route && st.route.kind !== 'lan' ? st.route.label : '直连'} · 延迟 ${st.latency} ms`
+                : p
+                  ? '所有线路都连不上'
+                  : '检测中'
           return (
             <div
               key={h.id}

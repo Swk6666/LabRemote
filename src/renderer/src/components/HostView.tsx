@@ -10,6 +10,7 @@ import { ForwardsPanel } from './ForwardsPanel'
 import { SnippetsPanel } from './SnippetsPanel'
 import { SessionsPanel } from './SessionsPanel'
 import { DiscoveryBar } from './DiscoveryBar'
+import { hostPort, hostStatus, statusText } from '../hostStatus'
 
 type Sub = 'overview' | 'sessions' | 'docker' | 'files' | 'forwards' | 'snippets'
 
@@ -29,8 +30,9 @@ export function HostView({ host }: { host: HostConfig }) {
   // 每个子页面第一次打开后保持挂载，切换回来不丢状态
   const [visited, setVisited] = useState<Set<Sub>>(new Set(['overview']))
   const p = probes[host.id]
-  const online = p?.ssh != null
-  const mismatch = online && p?.identity === 'mismatch'
+  const st = hostStatus(host, p)
+  const { online, mismatch } = st
+  const via = st.online && st.route && st.route.kind !== 'lan' && st.route.kind !== 'jump' ? st.route : null
   const scanning = discovery[host.id]?.status === 'scanning'
 
   const go = (s: Sub): void => {
@@ -49,7 +51,12 @@ export function HostView({ host }: { host: HostConfig }) {
                 IP 被占用
               </span>
             ) : (
-              <span className={`pill ${online ? 'ok' : p ? 'off' : ''}`}>{online ? `在线 · ${p!.ssh} ms` : p ? (host.jumpHostId ? '经跳板机' : '离线') : '检测中'}</span>
+              <span
+                className={`pill ${online ? (st.fallback ? 'info' : 'ok') : p ? 'off' : ''}`}
+                title={st.fallback ? `${host.host} 连不上，已自动改用${st.route?.label}` : undefined}
+              >
+                {statusText(st)}
+              </span>
             )}
             {scanning && <span className="pill warn">正在查找新 IP…</span>}
             {host.moonlight.enabled && p && (
@@ -57,7 +64,7 @@ export function HostView({ host }: { host: HostConfig }) {
             )}
           </div>
           <div className="host-sub">
-            {host.username}@{host.host}:{host.port}
+            {host.username}@{via ? hostPort(via.address, via.port) : `${host.host}:${host.port}`}
             {host.notes ? ` · ${host.notes}` : ''}
           </div>
         </div>

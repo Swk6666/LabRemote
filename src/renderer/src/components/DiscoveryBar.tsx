@@ -3,6 +3,7 @@ import type { HostConfig } from '../../../shared/types'
 import { api } from '../api'
 import { useApp } from '../context'
 import { AsyncButton, Icon, Spinner, useUi } from './ui'
+import { hostStatus } from '../hostStatus'
 
 const FOUND_BANNER_MS = 10 * 60_000
 
@@ -38,8 +39,10 @@ export function DiscoveryBar({ host }: { host: HostConfig }) {
   const [dismissed, setDismissed] = useState(0)
   const p = probes[host.id]
   const d = discovery[host.id]
-  const mismatch = p?.ssh != null && p.identity === 'mismatch'
-  const offline = !!p && p.ssh == null && !host.jumpHostId
+  // 有备用线路能连上时不在这里提示：经那条线路会直接读到服务器的新地址
+  const st = hostStatus(host, p)
+  const mismatch = st.mismatch
+  const offline = st.probed && !st.online && !host.jumpHostId
 
   const actions = !disabledReason && (
     <>

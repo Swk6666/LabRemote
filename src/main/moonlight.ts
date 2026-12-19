@@ -8,6 +8,7 @@ import type { MoonlightStatus } from '../shared/types'
 import { store } from './store'
 import { submitPin } from './sunshine'
 import { execScript } from './ssh'
+import { ensureFresh, streamAddress } from './routes'
 
 export const moonlightEvents = new EventEmitter()
 
@@ -80,11 +81,11 @@ export async function status(): Promise<MoonlightStatus> {
   return { found: true, command: cmd.join(' ') }
 }
 
-function moonlightHost(hostId: string): string {
-  const h = store.getHost(hostId)
-  const target = (h.moonlight.host || h.host).trim()
-  if (!target) throw new Error('没有设置 Moonlight 连接地址')
-  return target
+/** Moonlight 连接地址：跟着当前线路走（主地址连不上时用 IPv6 / Tailscale 地址）；IPv6 要加方括号 */
+async function moonlightHost(hostId: string): Promise<string> {
+  await ensureFresh(hostId)
+  const target = streamAddress(hostId).trim()
+  return target.includes(':') && !target.startsWith('[') ? `[${target}]` : target
 }
 
 async function requireMoonlight(): Promise<string[]> {
@@ -106,7 +107,7 @@ export async function stream(hostId: string, appOverride?: string): Promise<void
   const [cmd, ...prefix] = await requireMoonlight()
   const h = store.getHost(hostId)
   const o = h.moonlight
-  const args = [...prefix, 'stream', moonlightHost(hostId), appOverride || o.app || 'Desktop']
+  const args = [...prefix, 'stream', await moonlightHost(hostId), appOverride || o.app || 'Desktop']
   if (o.resolution) args.push('--resolution', o.resolution)
   if (o.fps) args.push('--fps', String(o.fps))
   if (o.bitrate) args.push('--bitrate', String(o.bitrate))
@@ -140,7 +141,7 @@ export async function stream(hostId: string, appOverride?: string): Promise<void
 /** 列出 Moonlight 能看到的应用（需要已配对） */
 export async function listApps(hostId: string): Promise<{ paired: boolean; apps: string[]; output: string }> {
   const [cmd, ...prefix] = await requireMoonlight()
-  const r = await run(cmd, [...prefix, 'list', moonlightHost(hostId)], 30000)
+  const r = await run(cmd, [...prefix, 'list', await moonlightHost(hostId)], 30000)
   const apps = r.out
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -157,7 +158,7 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
   const h = store.getHost(hostId)
   const pin = String(Math.floor(1000 + Math.random() * 9000))
   const lines: string[] = []
-  const child = spawn(cmd, [...prefix, 'pair', moonlightHost(hostId), '--pin', pin], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(cmd, [...prefix, 'pair', await moonlightHost(hostId), '--pin', pin], { stdio: ['ignore', 'pipe', 'pipe'] })
   child.stdout?.on('data', (d: Buffer) => tail(lines, d.toString()))
   child.stderr?.on('data', (d: Buffer) => tail(lines, d.toString()))
   const exited = new Promise<number | null>((resolve) => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { HostConfig } from '../../../shared/types'
-import { emptyHost } from '../../../shared/types'
+import type { HostConfig, HostRoute } from '../../../shared/types'
+import { emptyHost, newId } from '../../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../context'
 import { AsyncButton, Field, Icon, Modal, useUi } from './ui'
@@ -27,11 +27,19 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
   const setMoon = (patch: Partial<HostConfig['moonlight']>): void => setDraft((d) => ({ ...d, moonlight: { ...d.moonlight, ...patch } }))
   const setSun = (patch: Partial<HostConfig['sunshine']>): void => setDraft((d) => ({ ...d, sunshine: { ...d.sunshine, ...patch } }))
   const others = config.hosts.filter((h) => h.id !== draft.id)
+  // 自动记录的线路以最新配置为准（编辑期间可能刚记录过），界面只编辑手动添加的
+  const autoRoutes = (liveHost?.routes ?? draft.routes ?? []).filter((r) => r.auto)
+  const manualRoutes = (draft.routes ?? []).filter((r) => !r.auto)
+  const setManual = (list: HostRoute[]): void => setDraft((d) => ({ ...d, routes: [...(d.routes ?? []).filter((r) => r.auto), ...list] }))
+  const patchRoute = (id: string, patch: Partial<HostRoute>): void => setManual(manualRoutes.map((r) => (r.id === id ? { ...r, ...patch } : r)))
 
   const validate = (): string | null => {
     if (!draft.name.trim()) return '请填写名称'
     if (!draft.host.trim()) return '请填写服务器地址'
     if (!draft.username.trim()) return '请填写用户名'
+    for (const r of manualRoutes) {
+      if (r.port !== undefined && (!Number.isInteger(r.port) || r.port < 1 || r.port > 65535)) return `备用线路 ${r.address} 的端口不正确`
+    }
     return null
   }
 
@@ -221,7 +229,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
               </div>
             </Field>
           )}
-          <Field label="跳板机（可选）" wide hint="在校外时可通过一台能访问校园网的机器中转；Moonlight 串流不走跳板机">
+          <Field label="跳板机（可选）" wide hint="直连和备用线路都连不上时，经一台能访问校园网的机器中转（最后一条线路）；Moonlight 串流不走跳板机">
             <select className="input" value={draft.jumpHostId ?? ''} onChange={(e) => set({ jumpHostId: e.target.value || undefined })}>
               <option value="">不使用</option>
               {others.map((h) => (
@@ -331,6 +339,59 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
           </Field>
           <Field label="默认目录" hint="VS Code / 文件管理默认打开">
             <input className="input" value={draft.defaultDir ?? ''} onChange={(e) => set({ defaultDir: e.target.value })} placeholder={`/home/${draft.username || 'user'}`} />
+          </Field>
+          <div className="form-sep wide">备用线路（校外连接）</div>
+          <Field
+            label="自动记录"
+            wide
+            hint="主地址连不上时按 IPv6 → Tailscale → ZeroTier → 手动添加 → 跳板机 的顺序自动切换。每条线路都会先核对主机指纹，不会连错机器"
+          >
+            <label className="check">
+              <input type="checkbox" checked={draft.autoRoutes !== false} onChange={(e) => set({ autoRoutes: e.target.checked })} />{' '}
+              连上服务器时自动记下它的公网 IPv6 / Tailscale / ZeroTier 地址作为备用线路（会同步到其他电脑）
+            </label>
+          </Field>
+          {draft.autoRoutes !== false && autoRoutes.length > 0 && (
+            <div className="wide route-edit-list">
+              {autoRoutes.map((r) => (
+                <div key={r.id} className="route-auto-row">
+                  <b>{r.kind === 'ipv6' ? 'IPv6' : r.kind === 'tailscale' ? 'Tailscale' : r.kind === 'zerotier' ? 'ZeroTier' : '备用地址'}</b>
+                  <span className="mono flex1">{r.address}</span>
+                  <span className="muted">自动记录{r.learnedAt ? ` · ${new Date(r.learnedAt).toLocaleDateString()}` : ''}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          <Field label="手动添加的地址" wide hint="例如学校 VPN 下的地址、frp / 端口映射的公网地址。端口留空则和主地址相同">
+            <div className="route-edit-list">
+              {manualRoutes.map((r) => (
+                <div key={r.id} className="route-edit-row">
+                  <select className="input" value={r.kind} onChange={(e) => patchRoute(r.id, { kind: e.target.value as HostRoute['kind'] })}>
+                    <option value="custom">备用地址</option>
+                    <option value="ipv6">IPv6</option>
+                    <option value="tailscale">Tailscale</option>
+                    <option value="zerotier">ZeroTier</option>
+                  </select>
+                  <input className="input mono" value={r.address} placeholder="地址" onChange={(e) => patchRoute(r.id, { address: e.target.value.trim() })} />
+                  <input
+                    className="input"
+                    value={r.port ?? ''}
+                    placeholder={String(draft.port || 22)}
+                    inputMode="numeric"
+                    onChange={(e) => patchRoute(r.id, { port: e.target.value.trim() ? Number(e.target.value) : undefined })}
+                  />
+                  <input className="input" value={r.label ?? ''} placeholder="名称（可选）" onChange={(e) => patchRoute(r.id, { label: e.target.value })} />
+                  <button className="btn ghost small icon-only" title="删除" onClick={() => setManual(manualRoutes.filter((x) => x.id !== r.id))}>
+                    <Icon name="trash" size={14} />
+                  </button>
+                </div>
+              ))}
+              <div>
+                <button className="btn small" onClick={() => setManual([...manualRoutes, { id: newId(), kind: 'custom', address: '' }])}>
+                  <Icon name="plus" size={14} /> 添加地址
+                </button>
+              </div>
+            </div>
           </Field>
           <div className="form-sep wide">IP 变化自动查找</div>
           <Field

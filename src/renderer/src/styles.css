@@ -456,6 +456,11 @@ p {
 .status-dot.off {
   background: var(--gray);
 }
+/* 在线，但走的是备用线路（Tailscale / IPv6 等） */
+.status-dot.alt {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
 .status-dot.warn {
   background: var(--orange);
 }
@@ -926,12 +931,14 @@ p {
 }
 .pill.ok,
 .pill.off,
-.pill.warn {
+.pill.warn,
+.pill.info {
   padding-left: 7px;
 }
 .pill.ok::before,
 .pill.off::before,
-.pill.warn::before {
+.pill.warn::before,
+.pill.info::before {
   content: '';
   width: 6px;
   height: 6px;
@@ -949,6 +956,10 @@ p {
 .pill.warn {
   background: var(--orange-soft);
   color: var(--orange-text);
+}
+.pill.info {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 /* 查找新 IP 的横幅 */
@@ -2002,4 +2013,129 @@ input[type='radio'] {
 .platform-darwin .host-head .pill,
 .platform-darwin .host-sub {
   -webkit-app-region: no-drag;
+}
+
+/* 连接线路 */
+.routes-card .card-title {
+  flex-wrap: wrap;
+}
+.routes-mode {
+  font-weight: 400;
+}
+.route-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r);
+  overflow: hidden;
+  background: var(--fill-2);
+}
+.route-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  min-height: 48px;
+}
+.route-row + .route-row {
+  box-shadow: inset 0 0.5px 0 var(--sep);
+}
+.route-row.active {
+  background: var(--accent-soft);
+}
+.route-row.off .tile,
+.route-row.bad .tile {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+.route-main {
+  flex: 1;
+  min-width: 0;
+}
+.route-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 13px;
+}
+.route-addr {
+  font-size: 12px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.route-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text-2);
+}
+.route-tag.current {
+  background: var(--accent);
+  color: #fff;
+}
+.route-state {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.route-state.ok {
+  color: var(--green-text);
+  font-weight: 600;
+}
+.route-state.off {
+  color: var(--text-3);
+}
+.route-state.bad {
+  color: var(--red-text);
+  font-weight: 600;
+}
+.route-hint {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.route-hint .icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.route-hint.warn {
+  color: var(--orange-text);
+}
+.route-hint code {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--fill);
+}
+
+/* 主机设置里的备用线路 */
+.route-edit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.route-edit-row {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr) 84px minmax(0, 0.8fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.route-auto-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--fill-2);
 }

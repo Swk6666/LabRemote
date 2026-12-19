@@ -5,6 +5,7 @@ import { api, errMsg, formatBytes, formatDuration } from '../api'
 import { useApp } from '../context'
 import { AsyncButton, Bar, Icon, Ring, Spinner, Tile, useUi } from './ui'
 import { useDiscoveryActions } from './DiscoveryBar'
+import { hostPort, hostStatus, ROUTE_COLOR, ROUTE_ICON } from '../hostStatus'
 
 function usePolling(fn: () => Promise<void>, ms: number, enabled: boolean): void {
   const fnRef = useRef(fn)
@@ -30,9 +31,11 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
   const [stats, setStats] = useState<SystemStats | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const online = probes[host.id]?.ssh != null || !!host.jumpHostId
-  // IP 上现在是别的机器：不再反复去连它（顶部横幅会说明情况）
-  const mismatch = probes[host.id]?.identity === 'mismatch'
+  const st = hostStatus(host, probes[host.id])
+  // 还没检测完的经跳板机主机先当作在线，免得一打开就显示离线
+  const online = st.online || (!st.probed && !!host.jumpHostId)
+  // IP 上现在是别的机器、又没有别的线路：不再反复去连它（顶部横幅会说明情况）
+  const mismatch = st.mismatch
 
   const load = useCallback(async () => {
     try {
@@ -83,7 +86,7 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
       )}
       {loading && online && !stats && (
         <div className="card">
-          <Spinner /> 正在连接 {host.host}…
+          <Spinner /> 正在连接 {st.route && st.route.kind !== 'jump' ? hostPort(st.route.address, st.route.port) : host.host}…
         </div>
       )}
       {live && <StatTiles stats={live} />}
@@ -112,19 +115,96 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
           </div>
         </div>
       )}
+      {st.probed && <RoutesCard host={host} />}
+    </div>
+  )
+}
+
+/** 连接线路：每条线路的检测结果；没有备用线路时提示怎样才能在校外连接 */
+function RoutesCard({ host }: { host: HostConfig }) {
+  const { probes, refreshProbes, config } = useApp()
+  const { toast } = useUi()
+  const jumpName = config.hosts.find((h) => h.id === host.jumpHostId)?.name ?? '跳板机'
+  const p = probes[host.id]
+  const st = hostStatus(host, p)
+  const routes = p?.routes ?? []
+  const hasAlt = routes.some((r) => r.kind !== 'lan' && r.kind !== 'jump')
+  const active = st.route
+  const slowRelay = active?.kind === 'tailscale' && (active.latency ?? 0) > 120
+  return (
+    <div className="card routes-card">
+      <div className="card-title">
+        <Tile icon="route" color="teal" /> 连接线路
+        <span className="muted small routes-mode">自动选择：能直连就直连，连不上自动换下一条</span>
+        <span className="flex1" />
+        {st.online && (
+          <AsyncButton
+            className="small"
+            title="经当前线路连上服务器，读取它的公网 IPv6 / Tailscale / ZeroTier 地址，记为备用线路（会同步到其他电脑）"
+            onClick={async () => {
+              const msg = await api.net.learnRoutes(host.id)
+              toast(msg, 'ok')
+              refreshProbes()
+            }}
+          >
+            <Icon name="refresh" size={14} /> 读取服务器地址
+          </AsyncButton>
+        )}
+      </div>
+      <div className="route-list">
+        {routes.map((r) => {
+          const isActive = st.online && active?.id === r.id
+          const state = r.identity === 'mismatch' ? 'bad' : r.latency == null ? 'off' : 'ok'
+          return (
+            <div key={r.id} className={`route-row ${isActive ? 'active' : ''} ${state}`}>
+              <Tile icon={ROUTE_ICON[r.kind]} color={ROUTE_COLOR[r.kind]} />
+              <div className="route-main">
+                <div className="route-name">
+                  {r.kind === 'lan' ? '主地址' : r.label}
+                  {r.auto && <span className="route-tag">自动记录</span>}
+                  {isActive && <span className="route-tag current">正在使用</span>}
+                </div>
+                <div className="route-addr mono">{r.kind === 'jump' ? `经「${jumpName}」转到 ${hostPort(r.address, r.port)}` : hostPort(r.address, r.port)}</div>
+              </div>
+              <div className={`route-state ${state}`}>
+                {state === 'bad' ? '不是这台服务器' : r.latency == null ? '不通' : `${r.latency} ms`}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+      {slowRelay && (
+        <div className="route-hint warn">
+          <Icon name="info" size={14} /> Tailscale 延迟较高，可能没能打通直连、走的是海外中转服务器。终端还能用，远程桌面会很卡
+        </div>
+      )}
+      {host.moonlight.enabled && st.online && active?.kind === 'jump' && (
+        <div className="route-hint warn">
+          <Icon name="info" size={14} /> 现在只能经跳板机连接，远程桌面（Moonlight）用不了：它需要直接访问服务器
+        </div>
+      )}
+      {!hasAlt && (
+        <div className="route-hint">
+          <Icon name="info" size={14} />
+          <span>
+            现在只有校园网地址，离开校园网就连不上。想在校外也能连：在服务器上安装 Tailscale 并执行 <code>sudo tailscale up</code>
+            ，这台电脑登录同一个 Tailscale 账号。之后连上服务器时会自动记下它的地址，校外自动切换过去（服务器有公网 IPv6 时也会自动记录）
+          </span>
+        </div>
+      )}
     </div>
   )
 }
 
 function OfflineCard({ host }: { host: HostConfig }) {
   const { toast } = useUi()
-  const { refreshProbes, discovery } = useApp()
+  const { refreshProbes, discovery, probes } = useApp()
   const disc = useDiscoveryActions(host)
   const scanning = discovery[host.id]?.status === 'scanning'
   return (
     <div className="card offline-card">
       <div className="card-title">
-        <span className="status-dot off" /> 连不上 {host.host}:{host.port}
+        <span className="status-dot off" /> {(probes[host.id]?.routes?.length ?? 0) > 1 ? '所有线路都连不上' : `连不上 ${host.host}:${host.port}`}
       </div>
       <ul className="muted tips">
         <li>
@@ -135,7 +215,7 @@ function OfflineCard({ host }: { host: HostConfig }) {
               ? '可以点「查找新 IP」按主机指纹找回它'
               : '连不上半分钟后会自动按主机指纹在网段里查找'}
         </li>
-        <li>确认本机也连在校园网上；在校外需要先连学校 VPN，或者设置跳板机</li>
+        <li>确认本机也连在校园网上；在校外需要先连学校 VPN，或者在服务器上装 Tailscale（见下方「连接线路」）</li>
         {!host.mac && <li>在主机设置 → 高级里填写 MAC 地址，可以尝试网络唤醒</li>}
       </ul>
       <div className="row">
@@ -351,6 +431,12 @@ function MoonlightCard({ host }: { host: HostConfig }) {
 
   useEffect(() => setApp(host.moonlight.app || 'Desktop'), [host.moonlight.app])
 
+  // 串流地址跟着当前线路走（和主进程 routes.streamAddress 的规则一致）
+  const route = hostStatus(host, probes[host.id]).route
+  const explicit = host.moonlight.host?.trim()
+  const streamAddr =
+    explicit && explicit !== host.host ? explicit : !route || route.kind === 'lan' ? host.host : route.kind === 'jump' ? null : route.address
+
   const loadApps = async (): Promise<void> => {
     if (host.sunshine.username && host.sunshine.hasPassword) {
       setApps(await api.moonlight.sunshineApps(host.id))
@@ -419,8 +505,10 @@ function MoonlightCard({ host }: { host: HostConfig }) {
       </div>
       <div className="muted small">
         {host.moonlight.resolution || '默认分辨率'} · {host.moonlight.fps ? `${host.moonlight.fps} FPS` : '默认帧率'} ·{' '}
-        {host.moonlight.bitrate ? `${(host.moonlight.bitrate / 1000).toFixed(0)} Mbps` : '自动码率'} · 串流地址 {host.moonlight.host || host.host}
-        {!sunshineUp && probes[host.id] && <span className="warn-text"> · 47989 端口无响应，Sunshine 可能没运行</span>}
+        {host.moonlight.bitrate ? `${(host.moonlight.bitrate / 1000).toFixed(0)} Mbps` : '自动码率'} ·{' '}
+        {streamAddr ? `串流地址 ${streamAddr}${route && route.kind !== 'lan' && streamAddr === route.address ? `（${route.label}）` : ''}` : ''}
+        {streamAddr === null && <span className="warn-text">现在只能经跳板机连接，远程桌面需要能直接访问服务器</span>}
+        {streamAddr && !sunshineUp && probes[host.id] && <span className="warn-text"> · 47989 端口无响应，Sunshine 可能没运行</span>}
       </div>
       {pin && (
         <div className="notice">

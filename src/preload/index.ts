@@ -123,7 +123,9 @@ const api: Api = {
   },
   net: {
     probe: call('net:probe'),
-    wake: call('net:wake')
+    wake: call('net:wake'),
+    learnRoutes: call('net:learnRoutes'),
+    onRouteChanged: on('net:routeChanged')
   },
   discovery: {
     start: call('discovery:start'),

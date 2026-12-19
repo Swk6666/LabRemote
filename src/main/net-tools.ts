@@ -1,26 +1,13 @@
 // 在线检测与网络唤醒 (Wake-on-LAN)
-import net from 'node:net'
 import dgram from 'node:dgram'
 import type { ProbeResult } from '../shared/types'
 import { store } from './store'
 import { execScript } from './ssh'
+import { tcpProbe } from './tcp'
 
-/** TCP 连接测试，返回耗时毫秒，失败返回 null */
-export function tcpProbe(host: string, port: number, timeoutMs = 1500): Promise<number | null> {
-  return new Promise((resolve) => {
-    if (!host) return resolve(null)
-    const start = Date.now()
-    const sock = net.connect({ host, port })
-    const done = (v: number | null): void => {
-      sock.destroy()
-      resolve(v)
-    }
-    sock.setTimeout(timeoutMs, () => done(null))
-    sock.once('connect', () => done(Date.now() - start))
-    sock.once('error', () => done(null))
-  })
-}
+export { tcpProbe }
 
+/** 只测主地址（旧的检测方式，测试里还在用）；界面的检测走 routes.probe */
 export async function probeHost(hostId: string): Promise<ProbeResult> {
   const h = store.getHost(hostId)
   const [ssh, sunshine] = await Promise.all([
