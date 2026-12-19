@@ -1,19 +1,21 @@
 import { useEffect, useState } from 'react'
-import type { MoonlightStatus } from '../../../shared/types'
+import type { Appearance, MoonlightStatus } from '../../../shared/types'
 import { api, errMsg, formatTime } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Field, Icon, Modal, useUi } from './ui'
+import { AppIcon, AsyncButton, Field, Icon, Modal, Tile, useUi } from './ui'
 import { ExportPanel, ImportPanel, SyncDirSetup } from './SyncPanels'
 
-type Tab = 'sync' | 'keys' | 'moonlight' | 'integration' | 'terminal' | 'about'
+type Tab = 'sync' | 'keys' | 'moonlight' | 'integration' | 'appearance' | 'terminal' | 'about'
 
-const TABS: [Tab, string][] = [
-  ['sync', '同步与迁移'],
-  ['keys', 'SSH 密钥'],
-  ['moonlight', 'Moonlight'],
-  ['integration', '系统集成'],
-  ['terminal', '终端'],
-  ['about', '关于']
+/** [页面, 名称, 图标, 图标底色] */
+const TABS: [Tab, string, string, string][] = [
+  ['sync', '同步与迁移', 'sync', 'green'],
+  ['keys', 'SSH 密钥', 'key', 'orange'],
+  ['moonlight', 'Moonlight', 'monitor', 'indigo'],
+  ['integration', '系统集成', 'link', 'teal'],
+  ['appearance', '外观', 'sun', 'blue'],
+  ['terminal', '终端', 'terminal', 'graphite'],
+  ['about', '关于', 'info', 'gray']
 ]
 
 export function SettingsModal({ initialTab, onClose }: { initialTab?: string; onClose: () => void }) {
@@ -22,8 +24,9 @@ export function SettingsModal({ initialTab, onClose }: { initialTab?: string; on
     <Modal title="设置" onClose={onClose} width={820}>
       <div className="settings">
         <div className="settings-nav">
-          {TABS.map(([k, label]) => (
+          {TABS.map(([k, label, icon, color]) => (
             <button key={k} className={`settings-nav-btn ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
+              <Tile icon={icon} color={color} size={13} />
               {label}
             </button>
           ))}
@@ -33,6 +36,7 @@ export function SettingsModal({ initialTab, onClose }: { initialTab?: string; on
           {tab === 'keys' && <KeysTab />}
           {tab === 'moonlight' && <MoonlightTab />}
           {tab === 'integration' && <IntegrationTab />}
+          {tab === 'appearance' && <AppearanceTab />}
           {tab === 'terminal' && <TerminalTab />}
           {tab === 'about' && <AboutTab />}
         </div>
@@ -221,6 +225,44 @@ function IntegrationTab() {
   )
 }
 
+const APPEARANCES: [Appearance, string, ('light' | 'dark')[]][] = [
+  ['system', '跟随系统', ['light', 'dark']],
+  ['light', '浅色', ['light']],
+  ['dark', '深色', ['dark']]
+]
+
+function AppearanceTab() {
+  const { settings } = useApp()
+  const current = settings.appearance ?? 'system'
+  return (
+    <div>
+      <h3>外观</h3>
+      <div className="appearance">
+        {APPEARANCES.map(([k, label, halves]) => (
+          <button key={k} className={`appearance-opt ${current === k ? 'active' : ''}`} onClick={() => void api.settings.update({ appearance: k })}>
+            <span className="appearance-thumb">
+              {halves.map((h) => (
+                <span key={h} className={`thumb-half ${h}`}>
+                  <span className="t-side" />
+                  <span className="t-main">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                </span>
+              ))}
+            </span>
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className="muted small" style={{ marginTop: 14 }}>
+        「跟随系统」会随系统的浅色 / 深色模式自动切换，终端配色也会一起切换。这个选项只保存在本机，不会同步到其他电脑。
+      </p>
+    </div>
+  )
+}
+
 function TerminalTab() {
   const { settings } = useApp()
   return (
@@ -247,7 +289,13 @@ function AboutTab() {
   useEffect(() => void api.sys.info().then(setInfo), [])
   return (
     <div>
-      <h3>LabRemote {info?.version}</h3>
+      <div className="row" style={{ gap: 14, margin: '2px 0 14px' }}>
+        <AppIcon size={56} />
+        <div>
+          <h3 style={{ margin: 0, fontSize: 17 }}>LabRemote</h3>
+          <div className="muted small">版本 {info?.version}</div>
+        </div>
+      </div>
       <p className="muted">SSH 终端 · Moonlight 远程桌面 · Docker 管理 · 文件传输 · 端口转发 · 配置同步</p>
       <div className="kv">
         <span>平台</span>

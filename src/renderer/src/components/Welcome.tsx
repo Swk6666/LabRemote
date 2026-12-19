@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useApp } from '../context'
-import { Icon } from './ui'
+import { AppIcon, Tile } from './ui'
 import { ImportPanel, SyncDirSetup } from './SyncPanels'
 
 export function Welcome() {
@@ -9,23 +9,26 @@ export function Welcome() {
   return (
     <div className="welcome scroll">
       <div className="welcome-inner">
-        <h1>LabRemote</h1>
-        <p className="muted">实验室服务器的一站式入口：SSH 终端、Moonlight 远程桌面、Docker 容器、文件传输、端口转发。</p>
-        {config.hosts.length > 0 && <p>从左侧选择一台主机开始。</p>}
+        <div className="welcome-hero">
+          <AppIcon size={84} />
+          <h1>LabRemote</h1>
+          <p className="muted">实验室服务器的一站式入口：SSH 终端、Moonlight 远程桌面、Docker 容器、文件传输、端口转发。</p>
+          {config.hosts.length > 0 && <p>从左侧选择一台主机开始。</p>}
+        </div>
         {mode === 'choose' && (
           <div className="welcome-cards">
             <button className="welcome-card" onClick={() => editHost(null)}>
-              <Icon name="plus" size={28} />
+              <Tile icon="plus" color="blue" large />
               <b>添加实验室服务器</b>
               <span className="muted small">第一台电脑：填写 IP 和用户名，生成并部署密钥</span>
             </button>
             <button className="welcome-card" onClick={() => setMode('sync')}>
-              <Icon name="sync" size={28} />
+              <Tile icon="sync" color="green" large />
               <b>从同步目录加载</b>
               <span className="muted small">其他电脑已经开启了网盘同步：选同一个文件夹，输入同步密码</span>
             </button>
             <button className="welcome-card" onClick={() => setMode('import')}>
-              <Icon name="download" size={28} />
+              <Tile icon="download" color="orange" large />
               <b>粘贴配置码 / 导入文件</b>
               <span className="muted small">没有网盘也行：在已配置好的电脑上导出，发过来导入</span>
             </button>

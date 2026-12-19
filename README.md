@@ -14,6 +14,7 @@
 - **网络唤醒**：Wake-on-LAN，支持通过实验室里另一台常开机器中转
 - **一次配置，处处可用**：密钥、主机指纹、转发规则、快捷命令都在一份加密配置里，可以通过网盘文件夹自动同步，或导出成「配置码」粘贴到新电脑
 - **写入 `~/.ssh/config`**：生成独立区块（含私钥路径和 known_hosts），任何终端里 `ssh lab` 即可，scp/rsync/VS Code 都能直接用
+- **macOS 风格界面**：浅色 / 深色跟随系统（设置 → 外观 可固定一种，终端配色一起切换），悬浮侧边栏、分段控件、环形指标；macOS 上隐藏标题栏，红绿灯按钮在侧边栏里
 
 ## 开发与打包
 
@@ -118,7 +119,9 @@ src/
     ipc.ts           IPC 接口
   preload/         安全桥接（contextIsolation + sandbox）
   shared/          主进程与界面共用的类型和 API 定义
-  renderer/        React 界面
+  renderer/        React 界面（styles.css 里是整套设计规范：颜色、圆角、浅色/深色）
+build/
+  icon.svg         应用图标源文件；icon.png（1024px）由它生成，打包时自动转成各平台格式
 ```
 
 ## 后续可以做的功能

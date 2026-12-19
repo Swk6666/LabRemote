@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, powerMonitor, shell, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, Menu, nativeTheme, powerMonitor, shell, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'node:path'
 import { store } from './store'
 import { registerIpc } from './ipc'
@@ -11,7 +11,17 @@ let mainWindow: BrowserWindow | null = null
 // 可通过环境变量指定数据目录（便携模式 / 测试用）
 if (process.env['LABREMOTE_USER_DATA']) app.setPath('userData', process.env['LABREMOTE_USER_DATA'])
 
+/** 和界面的 --bg 一致，窗口刚打开、还没渲染时不会闪一下别的颜色 */
+const windowBackground = (): string => (nativeTheme.shouldUseDarkColors ? '#1c1c1e' : '#f5f5f7')
+
+/** 设置 → 外观：system 跟随系统，light / dark 固定（渲染进程的 prefers-color-scheme 会跟着变） */
+function applyAppearance(): void {
+  const want = store.getSettings().appearance ?? 'system'
+  if (nativeTheme.themeSource !== want) nativeTheme.themeSource = want
+}
+
 function createWindow(): void {
+  const mac = process.platform === 'darwin'
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 840,
@@ -19,7 +29,9 @@ function createWindow(): void {
     minHeight: 620,
     show: false,
     title: 'LabRemote',
-    backgroundColor: '#14161b',
+    backgroundColor: windowBackground(),
+    // macOS：隐藏标题栏，红绿灯按钮放进悬浮侧边栏的左上角
+    ...(mac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 22, y: 22 } } : {}),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -79,6 +91,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     store.init()
+    applyAppearance()
+    store.on('settings-changed', applyAppearance)
+    nativeTheme.on('updated', () => mainWindow?.setBackgroundColor(windowBackground()))
     registerIpc()
     initSync()
     buildMenu()

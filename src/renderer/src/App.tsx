@@ -173,10 +173,11 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     <AppCtx.Provider value={state}>
       <div className="app">
         <Sidebar />
-        <main className="main">
-          <div className="tabbar">
+        <main className={`main ${tabs.length ? 'has-tabs' : ''}`}>
+          {/* 只有打开了终端标签才显示标签栏（像 Safari / Finder 只有一个标签时那样隐藏） */}
+          <div className="tabbar" style={{ display: tabs.length ? undefined : 'none' }}>
             <div className={`tab ${active === 'host' ? 'active' : ''}`} onClick={() => setActive('host')}>
-              <Icon name="home" size={14} /> {selected ? selected.name : '开始'}
+              <Icon name={selected ? 'server' : 'home'} size={14} /> <span className="tab-title">{selected ? selected.name : '开始'}</span>
             </div>
             {tabs.map((t) => (
               <div
@@ -190,6 +191,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
                 <span className="tab-title">{t.title}</span>
                 <button
                   className="tab-close"
+                  title="关闭标签（Ctrl+Shift+W）"
                   onClick={(e) => {
                     e.stopPropagation()
                     closeTab(t.key)

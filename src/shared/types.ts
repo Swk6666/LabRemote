@@ -113,7 +113,11 @@ export interface LocalSettings {
   terminalFontSize: number
   /** 写入 ~/.ssh/config 时使用的别名前缀 */
   sshAliasPrefix: string
+  /** 浅色 / 深色；不设置就跟随系统。只保存在本机 */
+  appearance?: Appearance
 }
+
+export type Appearance = 'system' | 'light' | 'dark'
 
 export interface ExecResult {
   code: number | null

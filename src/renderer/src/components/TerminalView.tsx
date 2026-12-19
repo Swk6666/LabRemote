@@ -6,28 +6,55 @@ import '@xterm/xterm/css/xterm.css'
 import { TMUX_EXIT_DETACHED, TMUX_EXIT_GONE } from '../../../shared/types'
 import { api, errMsg, subscribeTerm } from '../api'
 
-const THEME = {
-  background: '#0f1115',
-  foreground: '#d8dee9',
-  cursor: '#7aa2f7',
-  selectionBackground: '#33467c',
-  black: '#1d2026',
-  red: '#f7768e',
-  green: '#9ece6a',
-  yellow: '#e0af68',
-  blue: '#7aa2f7',
-  magenta: '#bb9af7',
-  cyan: '#7dcfff',
-  white: '#c0caf5',
-  brightBlack: '#565f89',
-  brightRed: '#ff7a93',
-  brightGreen: '#b9f27c',
-  brightYellow: '#ff9e64',
-  brightBlue: '#7da6ff',
-  brightMagenta: '#c0a8ff',
-  brightCyan: '#a4daff',
+/** 终端配色跟随外观：深色参考 macOS 深色系统色，浅色参考 GitHub Light（白色文字也看得清） */
+const DARK_THEME = {
+  background: '#19191b',
+  foreground: '#e5e5ea',
+  cursor: '#0a84ff',
+  cursorAccent: '#19191b',
+  selectionBackground: 'rgba(10, 132, 255, 0.38)',
+  black: '#3a3a3c',
+  red: '#ff6961',
+  green: '#4cd472',
+  yellow: '#ffd60a',
+  blue: '#409cff',
+  magenta: '#da8fff',
+  cyan: '#64d2ff',
+  white: '#d1d1d6',
+  brightBlack: '#8e8e93',
+  brightRed: '#ff8a80',
+  brightGreen: '#7ee08f',
+  brightYellow: '#ffe066',
+  brightBlue: '#70b7ff',
+  brightMagenta: '#e5adff',
+  brightCyan: '#8fdfff',
   brightWhite: '#ffffff'
 }
+const LIGHT_THEME = {
+  background: '#ffffff',
+  foreground: '#1d1d1f',
+  cursor: '#007aff',
+  cursorAccent: '#ffffff',
+  selectionBackground: 'rgba(0, 122, 255, 0.22)',
+  black: '#24292f',
+  red: '#cf222e',
+  green: '#1a8f36',
+  yellow: '#7d4e00',
+  blue: '#0550ae',
+  magenta: '#8250df',
+  cyan: '#1b7c83',
+  white: '#6e7781',
+  brightBlack: '#57606a',
+  brightRed: '#d73a49',
+  brightGreen: '#22a447',
+  brightYellow: '#9a6700',
+  brightBlue: '#0969da',
+  brightMagenta: '#a475f9',
+  brightCyan: '#3192aa',
+  brightWhite: '#8c959f'
+}
+const darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
+const currentTheme = (): typeof DARK_THEME => (darkQuery.matches ? DARK_THEME : LIGHT_THEME)
 
 const isMac = window.api.platform === 'darwin'
 const HINT_KEY = 'labremote.tmuxHintSeen'
@@ -69,11 +96,11 @@ export function TerminalView(props: {
 
   useEffect(() => {
     const term = new Terminal({
-      fontFamily: 'Menlo, Consolas, "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", "Microsoft YaHei Mono", monospace',
+      fontFamily: '"SF Mono", Menlo, "Cascadia Mono", Consolas, "JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono CJK SC", "Microsoft YaHei Mono", monospace',
       fontSize: props.fontSize,
       cursorBlink: true,
       scrollback: 10000,
-      theme: THEME,
+      theme: currentTheme(),
       macOptionIsMeta: true,
       // tmux 开了鼠标模式后，按住 Option(macOS)/Shift 拖动仍然可以用本地选择
       macOptionClickForcesSelection: true,
@@ -279,6 +306,15 @@ export function TerminalView(props: {
     sessionRef.current = props.session
     setSession(props.session)
   }, [props.session])
+
+  // 系统 / 设置里切换浅色深色时，终端配色跟着变
+  useEffect(() => {
+    const onChange = (): void => {
+      if (termRef.current) termRef.current.options.theme = currentTheme()
+    }
+    darkQuery.addEventListener('change', onChange)
+    return () => darkQuery.removeEventListener('change', onChange)
+  }, [])
 
   useEffect(() => {
     if (termRef.current) {

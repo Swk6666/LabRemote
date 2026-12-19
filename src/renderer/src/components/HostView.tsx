@@ -92,11 +92,13 @@ export function HostView({ host }: { host: HostConfig }) {
       </div>
       <DiscoveryBar host={host} />
       <div className="subnav">
-        {SUBS.map(([k, label, icon]) => (
-          <button key={k} className={`subnav-btn ${sub === k ? 'active' : ''}`} onClick={() => go(k)}>
-            <Icon name={icon} size={15} /> {label}
-          </button>
-        ))}
+        <div className="subnav-track">
+          {SUBS.map(([k, label, icon]) => (
+            <button key={k} className={`subnav-btn ${sub === k ? 'active' : ''}`} onClick={() => go(k)}>
+              <Icon name={icon} size={14} /> {label}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="host-body">
         {visited.has('overview') && <Overview host={host} visible={sub === 'overview'} />}

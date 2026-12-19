@@ -26,6 +26,8 @@ nsis:
   allowToChangeInstallationDirectory: true
 linux:
   category: Network
+  # 让窗口的 WM_CLASS 和 .desktop 文件对应上，Ubuntu 程序坞才会显示应用图标
+  syncDesktopName: true
   target:
     - AppImage
     - deb

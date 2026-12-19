@@ -3,7 +3,7 @@ import type { HostConfig, MoonlightStatus, SystemStats } from '../../../shared/t
 import type { MoonlightState } from '../../../shared/api'
 import { api, errMsg, formatBytes, formatDuration } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Bar, Icon, Spinner, useUi } from './ui'
+import { AsyncButton, Bar, Icon, Ring, Spinner, Tile, useUi } from './ui'
 import { useDiscoveryActions } from './DiscoveryBar'
 
 function usePolling(fn: () => Promise<void>, ms: number, enabled: boolean): void {
@@ -61,6 +61,9 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
     if (!online && probes[host.id]) setLoading(false)
   }, [online, probes, host.id])
 
+  // 离线或 IP 被别的机器占用时，不再显示上次读到的数据，免得误以为服务器还在跑
+  const live = online && !mismatch ? stats : null
+
   return (
     <div className="panel scroll" style={{ display: visible ? undefined : 'none' }}>
       {!online && probes[host.id] && <OfflineCard host={host} />}
@@ -83,16 +86,19 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
           <Spinner /> 正在连接 {host.host}…
         </div>
       )}
+      {live && <StatTiles stats={live} />}
       <div className="grid-2">
         {host.moonlight.enabled && <MoonlightCard host={host} />}
-        {stats && <SystemCard stats={stats} />}
+        {live && <SystemCard stats={live} />}
       </div>
-      {stats && stats.gpus.length > 0 && <GpuCard stats={stats} />}
-      {stats && stats.disks.length > 0 && (
+      {live && live.gpus.length > 0 && <GpuCard stats={live} />}
+      {live && live.disks.length > 0 && (
         <div className="card">
-          <div className="card-title">磁盘</div>
+          <div className="card-title">
+            <Tile icon="disk" color="orange" /> 磁盘
+          </div>
           <div className="disk-list">
-            {stats.disks.map((d) => (
+            {live.disks.map((d) => (
               <div key={d.mount} className="disk">
                 <div className="disk-head">
                   <span className="mono">{d.mount}</span>
@@ -156,52 +162,97 @@ function OfflineCard({ host }: { host: HostConfig }) {
   )
 }
 
-function SystemCard({ stats }: { stats: SystemStats }) {
+function Stat(props: { label: string; pct: number | null; sub: string; warn?: number; danger?: number; tone?: 'indigo' | 'green' }) {
+  return (
+    <div className="stat">
+      <Ring value={props.pct ?? 0} warn={props.warn} danger={props.danger} tone={props.tone} />
+      <div className="stat-text">
+        <span className="stat-label">{props.label}</span>
+        <span className="stat-value">
+          {props.pct == null ? '—' : props.pct.toFixed(0)}
+          <small>%</small>
+        </span>
+        <span className="stat-sub" title={props.sub}>
+          {props.sub}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/** 概览顶部的环形指标：CPU、内存、GPU、根分区 */
+function StatTiles({ stats }: { stats: SystemStats }) {
   const memUsed = stats.memTotal - stats.memAvailable
+  const gpus = stats.gpus
+  const gpuUtil = gpus.length ? gpus.reduce((a, g) => a + g.util, 0) / gpus.length : null
+  const gpuMemUsed = gpus.reduce((a, g) => a + g.memUsed, 0)
+  const gpuMemTotal = gpus.reduce((a, g) => a + g.memTotal, 0)
+  const disk = stats.disks.find((d) => d.mount === '/') ?? stats.disks[0]
+  return (
+    <div className="stat-tiles">
+      <Stat
+        label={`CPU · ${stats.cpuCount} 核`}
+        pct={stats.cpuPercent}
+        sub={stats.cpuPercent == null ? '采样中…' : `负载 ${stats.load.map((l) => l.toFixed(2)).join(' ')}`}
+      />
+      <Stat
+        label="内存"
+        pct={stats.memTotal > 0 ? (memUsed / stats.memTotal) * 100 : 0}
+        sub={`${formatBytes(memUsed)} / ${formatBytes(stats.memTotal)}`}
+        warn={80}
+        danger={92}
+      />
+      {gpus.length > 0 && (
+        <Stat
+          label={gpus.length > 1 ? `GPU · ${gpus.length} 块平均` : 'GPU'}
+          pct={gpuUtil}
+          sub={`显存 ${(gpuMemUsed / 1024).toFixed(1)} / ${(gpuMemTotal / 1024).toFixed(1)} GB`}
+          warn={101}
+          danger={101}
+          tone="green"
+        />
+      )}
+      {disk && (
+        <Stat
+          label={`磁盘 ${disk.mount}`}
+          pct={disk.size > 0 ? (disk.used / disk.size) * 100 : 0}
+          sub={`剩余 ${formatBytes(disk.size - disk.used)}`}
+          warn={80}
+          danger={92}
+        />
+      )}
+    </div>
+  )
+}
+
+function SystemCard({ stats }: { stats: SystemStats }) {
   return (
     <div className="card">
       <div className="card-title">
-        系统 <span className="muted small">{stats.hostname}</span>
+        <Tile icon="server" color="graphite" /> 系统 <span className="muted small">{stats.hostname}</span>
       </div>
       <div className="kv">
         <span>系统</span>
-        <span>
-          {stats.os} <span className="muted">({stats.kernel})</span>
-        </span>
+        <span>{stats.os}</span>
+        <span>内核</span>
+        <span className="mono">{stats.kernel}</span>
         <span>已运行</span>
         <span>{formatDuration(stats.uptimeSec)}</span>
         <span>登录会话</span>
         <span>{stats.loggedInUsers}</span>
-      </div>
-      <div className="metric">
-        <div className="metric-head">
-          <span>CPU · {stats.cpuCount} 核</span>
-          <span className="muted">
-            {stats.cpuPercent == null ? '采样中' : `${stats.cpuPercent.toFixed(0)}%`} · 负载 {stats.load.map((l) => l.toFixed(2)).join(' ')}
-          </span>
-        </div>
-        <Bar value={stats.cpuPercent ?? 0} />
-      </div>
-      <div className="metric">
-        <div className="metric-head">
-          <span>内存</span>
-          <span className="muted">
-            {formatBytes(memUsed)} / {formatBytes(stats.memTotal)}
-          </span>
-        </div>
-        <Bar value={memUsed} max={stats.memTotal} />
-      </div>
-      {stats.swapTotal > 0 && (
-        <div className="metric">
-          <div className="metric-head">
+        <span>负载</span>
+        <span className="num">
+          {stats.load.map((l) => l.toFixed(2)).join(' · ')} <span className="muted small">（1 / 5 / 15 分钟）</span>
+        </span>
+        {stats.swapTotal > 0 && (
+          <>
             <span>Swap</span>
-            <span className="muted">
+            <span className="num">
               {formatBytes(stats.swapTotal - stats.swapFree)} / {formatBytes(stats.swapTotal)}
             </span>
-          </div>
-          <Bar value={stats.swapTotal - stats.swapFree} max={stats.swapTotal} warn={30} danger={70} />
-        </div>
-      )}
+          </>
+        )}
+      </div>
     </div>
   )
 }
@@ -209,7 +260,9 @@ function SystemCard({ stats }: { stats: SystemStats }) {
 function GpuCard({ stats }: { stats: SystemStats }) {
   return (
     <div className="card">
-      <div className="card-title">GPU</div>
+      <div className="card-title">
+        <Tile icon="cpu" color="green" /> GPU {stats.gpus.length > 1 && <span className="muted small">{stats.gpus.length} 块</span>}
+      </div>
       <div className="gpu-grid">
         {stats.gpus.map((g) => (
           <div key={g.uuid} className="gpu">
@@ -327,7 +380,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
   return (
     <div className="card">
       <div className="card-title">
-        <Icon name="monitor" /> Moonlight 远程桌面
+        <Tile icon="monitor" color="indigo" /> Moonlight 远程桌面
         {running && <span className="pill ok">串流中</span>}
       </div>
       {ml && !ml.found && (

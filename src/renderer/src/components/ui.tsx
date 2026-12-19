@@ -187,13 +187,48 @@ const ICONS: Record<string, ReactNode> = {
       <line x1="12" y1="9" x2="12" y2="13" />
       <line x1="12" y1="17" x2="12.01" y2="17" />
     </>
+  ),
+  server: (
+    <>
+      <rect x="3" y="3" width="18" height="8" rx="2" />
+      <rect x="3" y="13" width="18" height="8" rx="2" />
+      <line x1="7" y1="7" x2="7.01" y2="7" />
+      <line x1="7" y1="17" x2="7.01" y2="17" />
+    </>
+  ),
+  cpu: (
+    <>
+      <rect x="5" y="5" width="14" height="14" rx="2" />
+      <rect x="9" y="9" width="6" height="6" rx="1" />
+      <path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" />
+    </>
+  ),
+  disk: (
+    <>
+      <path d="M22 12H2" />
+      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+      <line x1="6" y1="16" x2="6.01" y2="16" />
+      <line x1="10" y1="16" x2="10.01" y2="16" />
+    </>
+  ),
+  'i-mark': (
+    <>
+      <line x1="12" y1="11" x2="12" y2="18" />
+      <line x1="12" y1="6.5" x2="12.01" y2="6.5" />
+    </>
+  ),
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+    </>
   )
 }
 
-export function Icon({ name, size = 16 }: { name: keyof typeof ICONS | string; size?: number }) {
+export function Icon({ name, size = 16, className }: { name: keyof typeof ICONS | string; size?: number; className?: string }) {
   return (
     <svg
-      className="icon"
+      className={className ? `icon ${className}` : 'icon'}
       width={size}
       height={size}
       viewBox="0 0 24 24"
@@ -205,6 +240,80 @@ export function Icon({ name, size = 16 }: { name: keyof typeof ICONS | string; s
       aria-hidden
     >
       {ICONS[name] ?? null}
+    </svg>
+  )
+}
+
+/** 系统设置风格的彩色图标底块 */
+export function Tile({ icon, color = 'blue', size = 14, large }: { icon: string; color?: string; size?: number; large?: boolean }) {
+  return (
+    <span className={`tile ${color}${large ? ' lg' : ''}`}>
+      <Icon name={icon} size={large ? 20 : size} />
+    </span>
+  )
+}
+
+/** 应用图标：蓝紫渐变的圆角方块 + 终端提示符 */
+export function AppIcon({ size = 24 }: { size?: number }) {
+  return (
+    <svg className="app-icon" width={size} height={size} viewBox="0 0 64 64" aria-hidden>
+      <defs>
+        <linearGradient id="appicon-bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#38a1ff" />
+          <stop offset="1" stopColor="#5b4fe9" />
+        </linearGradient>
+        <linearGradient id="appicon-shine" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.28" />
+          <stop offset="0.5" stopColor="#fff" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#appicon-bg)" />
+      <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#appicon-shine)" />
+      <rect x="13" y="17" width="38" height="30" rx="6" fill="none" stroke="#fff" strokeWidth="3.2" strokeOpacity="0.95" />
+      <polyline points="21 27 26.5 32 21 37" fill="none" stroke="#fff" strokeWidth="3.4" strokeLinecap="round" strokeLinejoin="round" />
+      <line x1="30" y1="37.5" x2="41" y2="37.5" stroke="#fff" strokeWidth="3.4" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+/** 环形进度（活动监视器 / 小组件风格） */
+export function Ring({
+  value,
+  max = 100,
+  size = 52,
+  stroke = 6,
+  warn = 70,
+  danger = 90,
+  tone
+}: {
+  value: number
+  max?: number
+  size?: number
+  stroke?: number
+  warn?: number
+  danger?: number
+  /** 不按阈值变色时用的固定颜色 */
+  tone?: 'indigo' | 'green'
+}) {
+  const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0
+  const r = (size - stroke) / 2
+  const c = 2 * Math.PI * r
+  const cls = pct >= danger ? 'danger' : pct >= warn ? 'warn' : (tone ?? '')
+  return (
+    <svg className="ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
+      <circle className="ring-track" cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth={stroke} />
+      <circle
+        className={`ring-fill ${cls}`}
+        cx={size / 2}
+        cy={size / 2}
+        r={r}
+        fill="none"
+        strokeWidth={stroke}
+        strokeLinecap="round"
+        strokeDasharray={c}
+        strokeDashoffset={c * (1 - pct / 100)}
+        opacity={pct > 0 ? 1 : 0}
+      />
     </svg>
   )
 }
@@ -229,8 +338,8 @@ export function Modal(props: {
       <div className="modal" style={{ width: props.width ?? 560 }}>
         <div className="modal-head">
           <div className="modal-title">{props.title}</div>
-          <button className="btn ghost icon-only" onClick={props.onClose} title="关闭">
-            <Icon name="x" />
+          <button className="btn modal-close" onClick={props.onClose} title="关闭">
+            <Icon name="x" size={14} />
           </button>
         </div>
         <div className="modal-body">{props.children}</div>
@@ -315,7 +424,10 @@ export function UiProvider({ children }: { children: ReactNode }) {
       <div className="toasts">
         {toasts.map((t) => (
           <div key={t.id} className={`toast ${t.kind}`} onClick={() => setToasts((x) => x.filter((y) => y.id !== t.id))}>
-            {t.text}
+            <span className="toast-icon">
+              <Icon name={t.kind === 'ok' ? 'check' : t.kind === 'error' ? 'x' : 'i-mark'} size={12} />
+            </span>
+            <span>{t.text}</span>
           </div>
         ))}
       </div>

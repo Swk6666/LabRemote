@@ -1,13 +1,21 @@
 import { useApp } from '../context'
-import { Icon } from './ui'
+import { AppIcon, Icon, Tile } from './ui'
 import { formatTime } from '../api'
+
+/** 侧边栏主机图标的颜色：按 id 固定一种，多台主机时容易区分 */
+const AVATAR_COLORS = ['blue', 'indigo', 'teal', 'purple', 'orange', 'pink', 'green']
+function avatarColor(id: string): string {
+  let h = 0
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return AVATAR_COLORS[h % AVATAR_COLORS.length]
+}
 
 export function Sidebar() {
   const { config, probes, discovery, selectedHostId, selectHost, editHost, openSettings, settings } = useApp()
   return (
     <aside className="sidebar">
       <div className="brand">
-        <span className="brand-dot" />
+        <AppIcon size={26} />
         LabRemote
       </div>
       <div className="side-section">主机</div>
@@ -32,7 +40,10 @@ export function Sidebar() {
               onClick={() => selectHost(h.id)}
               onDoubleClick={() => editHost(h)}
             >
-              <span className={`status-dot ${dot}`} title={dotTitle} />
+              <span className="host-avatar">
+                <Tile icon={h.moonlight.enabled ? 'monitor' : 'server'} color={avatarColor(h.id)} size={15} />
+                <span className={`status-dot ${dot}`} title={dotTitle} />
+              </span>
               <div className="host-text">
                 <div className="host-name">{h.name}</div>
                 <div className="host-addr">
@@ -47,14 +58,14 @@ export function Sidebar() {
                 </div>
               </div>
               <button
-                className="btn ghost icon-only host-edit"
+                className="btn ghost small icon-only host-edit"
                 title="编辑"
                 onClick={(e) => {
                   e.stopPropagation()
                   editHost(h)
                 }}
               >
-                <Icon name="edit" size={14} />
+                <Icon name="edit" size={13} />
               </button>
             </div>
           )
