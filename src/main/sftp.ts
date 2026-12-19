@@ -1,13 +1,9 @@
 // SFTP 文件浏览与传输
 import type { Client, SFTPWrapper, Stats } from 'ssh2'
-import { promises as fs } from 'node:fs'
-import { basename, join } from 'node:path'
 import { posix } from 'node:path'
-import { EventEmitter } from 'node:events'
-import type { SftpEntry, TransferProgress } from '../shared/types'
+import type { SftpEntry } from '../shared/types'
 import { getShared, exec, q } from './ssh'
-
-export const transferEvents = new EventEmitter()
+import * as transfers from './transfers'
 const sftpCache = new WeakMap<Client, Promise<SFTPWrapper>>()
 
 async function sftp(hostId: string): Promise<SFTPWrapper> {
@@ -78,106 +74,14 @@ export async function remove(hostId: string, paths: string[]): Promise<void> {
   if (r.code !== 0) throw new Error(r.stderr || '删除失败')
 }
 
-let seq = 0
-function progress(p: TransferProgress): void {
-  transferEvents.emit('progress', { ...p })
-}
-
-async function walkLocal(dir: string): Promise<{ file: string; rel: string; size: number }[]> {
-  const out: { file: string; rel: string; size: number }[] = []
-  const walk = async (abs: string, rel: string): Promise<void> => {
-    for (const e of await fs.readdir(abs, { withFileTypes: true })) {
-      const a = join(abs, e.name)
-      const r = rel ? `${rel}/${e.name}` : e.name
-      if (e.isDirectory()) await walk(a, r)
-      else if (e.isFile()) out.push({ file: a, rel: r, size: (await fs.stat(a)).size })
-    }
-  }
-  await walk(dir, '')
-  return out
-}
-
-async function ensureRemoteDir(s: SFTPWrapper, dir: string, made: Set<string>): Promise<void> {
-  if (made.has(dir) || dir === '/' || dir === '.') return
-  await ensureRemoteDir(s, posix.dirname(dir), made)
-  // 目录已存在时 mkdir 会报错，忽略即可
-  await new Promise<void>((resolve) => s.mkdir(dir, () => resolve()))
-  made.add(dir)
-}
-
-/** 上传本地文件或文件夹到远程目录 */
+/** 上传本地文件或文件夹到远程目录（经传输队列，等传完；界面用 transfers.enqueueUpload 不等待） */
 export async function upload(hostId: string, localPaths: string[], remoteDir: string): Promise<void> {
-  const s = await sftp(hostId)
-  for (const local of localPaths) {
-    const st = await fs.stat(local)
-    const name = basename(local)
-    const files = st.isDirectory()
-      ? (await walkLocal(local)).map((f) => ({ ...f, rel: `${name}/${f.rel}` }))
-      : [{ file: local, rel: name, size: st.size }]
-    const total = files.reduce((a, f) => a + f.size, 0)
-    const id = `x${++seq}`
-    const made = new Set<string>()
-    let base = 0
-    progress({ id, name, direction: 'up', transferred: 0, total, done: false })
-    try {
-      if (st.isDirectory()) await ensureRemoteDir(s, posix.join(remoteDir, name), made)
-      for (const f of files) {
-        const target = posix.join(remoteDir, f.rel)
-        await ensureRemoteDir(s, posix.dirname(target), made)
-        await cb<void>((d) =>
-          s.fastPut(f.file, target, { step: (t) => progress({ id, name, direction: 'up', transferred: base + t, total, done: false }) }, d)
-        )
-        base += f.size
-      }
-      progress({ id, name, direction: 'up', transferred: total, total, done: true })
-    } catch (e) {
-      progress({ id, name, direction: 'up', transferred: base, total, done: true, error: (e as Error).message })
-      throw e
-    }
-  }
+  await transfers.wait(transfers.enqueueUpload(hostId, localPaths, remoteDir).id)
 }
 
-async function walkRemote(s: SFTPWrapper, dir: string, rel: string, out: { path: string; rel: string; size: number }[]): Promise<void> {
-  const items = await cb<{ filename: string; attrs: Stats }[]>((d) => s.readdir(dir, d as never))
-  for (const it of items) {
-    const p = posix.join(dir, it.filename)
-    const r = `${rel}/${it.filename}`
-    const kind = (it.attrs.mode ?? 0) & S_IFMT
-    if (kind === S_IFDIR) await walkRemote(s, p, r, out)
-    else if (kind !== S_IFLNK) out.push({ path: p, rel: r, size: it.attrs.size ?? 0 })
-  }
-}
-
-/** 下载远程文件或文件夹到本地目录 */
+/** 下载远程文件或文件夹到本地目录（经传输队列，等传完） */
 export async function download(hostId: string, remotePaths: string[], localDir: string): Promise<void> {
-  const s = await sftp(hostId)
-  for (const remote of remotePaths) {
-    const st = await cb<Stats>((d) => s.stat(remote, d))
-    const name = posix.basename(remote)
-    const isDir = ((st.mode ?? 0) & S_IFMT) === S_IFDIR
-    const files: { path: string; rel: string; size: number }[] = []
-    if (isDir) await walkRemote(s, remote, name, files)
-    else files.push({ path: remote, rel: name, size: st.size ?? 0 })
-    const total = files.reduce((a, f) => a + f.size, 0)
-    const id = `x${++seq}`
-    let base = 0
-    progress({ id, name, direction: 'down', transferred: 0, total, done: false })
-    try {
-      if (isDir) await fs.mkdir(join(localDir, name), { recursive: true })
-      for (const f of files) {
-        const target = join(localDir, ...f.rel.split('/'))
-        await fs.mkdir(join(target, '..'), { recursive: true })
-        await cb<void>((d) =>
-          s.fastGet(f.path, target, { step: (t) => progress({ id, name, direction: 'down', transferred: base + t, total, done: false }) }, d)
-        )
-        base += f.size
-      }
-      progress({ id, name, direction: 'down', transferred: total, total, done: true })
-    } catch (e) {
-      progress({ id, name, direction: 'down', transferred: base, total, done: true, error: (e as Error).message })
-      throw e
-    }
-  }
+  await transfers.wait(transfers.enqueueDownload(hostId, remotePaths, localDir).id)
 }
 
 export async function readText(hostId: string, path: string, maxBytes = 512 * 1024): Promise<string> {

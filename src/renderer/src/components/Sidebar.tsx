@@ -2,6 +2,7 @@ import { useApp } from '../context'
 import { AppIcon, Icon, Tile } from './ui'
 import { formatTime } from '../api'
 import { hostStatus } from '../hostStatus'
+import { isActive, summary } from './Transfers'
 
 /** 侧边栏主机图标的颜色：按 id 固定一种，多台主机时容易区分 */
 const AVATAR_COLORS = ['blue', 'indigo', 'teal', 'purple', 'orange', 'pink', 'green']
@@ -12,7 +13,8 @@ function avatarColor(id: string): string {
 }
 
 export function Sidebar() {
-  const { config, probes, discovery, selectedHostId, selectHost, editHost, openSettings, settings } = useApp()
+  const { config, probes, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers } = useApp()
+  const activeCount = transfers.filter(isActive).length
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -77,6 +79,16 @@ export function Sidebar() {
         </button>
       </div>
       <div className="side-bottom">
+        {transfers.length > 0 && (
+          <button className="btn ghost side-btn" onClick={openTransfers}>
+            <Icon name="layers" />
+            <span className="side-btn-text">
+              传输
+              <small>{summary(transfers)}</small>
+            </span>
+            {activeCount > 0 && <span className="side-badge">{activeCount}</span>}
+          </button>
+        )}
         <button className="btn ghost side-btn" onClick={() => openSettings('sync')} title={settings.lastSyncMessage}>
           <Icon name="sync" />
           <span className="side-btn-text">

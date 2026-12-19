@@ -6,6 +6,7 @@ import * as ssh from './ssh'
 import * as docker from './docker'
 import * as monitor from './monitor'
 import * as sftp from './sftp'
+import * as transfers from './transfers'
 import * as fwd from './forward'
 import * as moon from './moonlight'
 import * as sunshine from './sunshine'
@@ -47,7 +48,11 @@ async function openDialog(e: IpcMainInvokeEvent, opts: OpenDialogOptions): Promi
 
 const autoStarted = new Set<string>()
 
+let transfersReady: Promise<void> = Promise.resolve()
+
 export function registerIpc(): void {
+  // 读回上次没传完的队列（读完之前收到的传输请求先等它）
+  transfersReady = transfers.initTransfers()
   // ---- 配置 ----
   handle('config:get', () => store.getPublic())
   handle('config:saveHost', (_e, h: HostConfig) => {
@@ -177,19 +182,33 @@ export function registerIpc(): void {
   handle('sftp:mkdir', (_e, hostId: string, path: string) => sftp.mkdir(hostId, path))
   handle('sftp:rename', (_e, hostId: string, from: string, to: string) => sftp.rename(hostId, from, to))
   handle('sftp:remove', (_e, hostId: string, paths: string[]) => sftp.remove(hostId, paths))
+  // 上传下载只是加入传输队列，马上返回；进度经 transfer:update 推送
   handle('sftp:uploadDialog', async (e, hostId: string, remoteDir: string, folders: boolean) => {
     const files = await openDialog(e, { title: folders ? '选择要上传的文件夹' : '选择要上传的文件', properties: [folders ? 'openDirectory' : 'openFile', 'multiSelections'] })
-    if (!files) return false
-    await sftp.upload(hostId, files, remoteDir)
-    return true
+    if (!files) return null
+    await transfersReady
+    return transfers.enqueueUpload(hostId, files, remoteDir)
   })
-  handle('sftp:uploadPaths', (_e, hostId: string, paths: string[], remoteDir: string) => sftp.upload(hostId, paths, remoteDir))
+  handle('sftp:uploadPaths', async (_e, hostId: string, paths: string[], remoteDir: string) => {
+    await transfersReady
+    return transfers.enqueueUpload(hostId, paths, remoteDir)
+  })
   handle('sftp:downloadDialog', async (e, hostId: string, paths: string[]) => {
     const dirs = await openDialog(e, { title: '选择保存位置', properties: ['openDirectory', 'createDirectory'] })
     if (!dirs) return null
-    await sftp.download(hostId, paths, dirs[0])
-    return dirs[0]
+    await transfersReady
+    return transfers.enqueueDownload(hostId, paths, dirs[0])
   })
+  handle('transfer:list', async () => {
+    await transfersReady
+    return transfers.list()
+  })
+  handle('transfer:pause', (_e, id: string) => transfers.pause(id))
+  handle('transfer:resume', (_e, id: string) => transfers.resume(id))
+  handle('transfer:cancel', (_e, id: string) => transfers.cancel(id))
+  handle('transfer:remove', (_e, id: string) => transfers.remove(id))
+  handle('transfer:clearFinished', () => transfers.clearFinished())
+  handle('transfer:reveal', (_e, id: string) => shell.showItemInFolder(transfers.revealPath(id)))
   handle('sftp:readText', (_e, hostId: string, path: string) => sftp.readText(hostId, path))
   handle('sftp:writeText', (_e, hostId: string, path: string, content: string) => sftp.writeText(hostId, path, content))
 
@@ -254,7 +273,8 @@ export function registerIpc(): void {
   store.on('settings-changed', () => broadcast('settings:changed', store.getSettings()))
   sync.syncEvents.on('status', (m: string) => broadcast('sync:status', m))
   fwd.forwardEvents.on('changed', (l) => broadcast('forward:changed', l))
-  sftp.transferEvents.on('progress', (p) => broadcast('transfer:progress', p))
+  transfers.transferEvents.on('update', (j) => broadcast('transfer:update', j))
+  transfers.transferEvents.on('removed', (id) => broadcast('transfer:removed', id))
   moon.moonlightEvents.on('state', (s) => broadcast('moonlight:state', s))
   moon.moonlightEvents.on('paired', (s) => broadcast('moonlight:paired', s))
   discovery.discoveryEvents.on('state', (s) => broadcast('discovery:state', s))

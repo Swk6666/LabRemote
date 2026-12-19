@@ -1140,25 +1140,109 @@ pre.log.tall {
   flex-wrap: wrap;
 }
 
-.transfers {
+/* 传输队列 */
+.xfer-dock {
   border-top: 0.5px solid var(--sep);
   padding-top: 10px;
   display: flex;
   flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.xfer-dock-head {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  max-height: 160px;
+  font-size: 13px;
+}
+.xfer-dock-head .icon {
+  color: var(--text-2);
+}
+.xfer-dock .xfer-list {
+  max-height: 210px;
   overflow-y: auto;
 }
-.transfer {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 3px 10px;
+.xfer-list {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r);
+  background: var(--fill-2);
 }
-.transfer .bar {
-  grid-column: 1 / -1;
+.xfer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 10px 9px 12px;
 }
-.transfer.error .bar-fill {
-  background: var(--red);
+.xfer + .xfer {
+  box-shadow: inset 0 0.5px 0 var(--sep);
+}
+.xfer-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.xfer-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  min-width: 0;
+}
+.xfer-title b {
+  flex-shrink: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xfer-title .muted {
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xfer-status {
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xfer.failed .xfer-status {
+  color: var(--red-text);
+  white-space: normal;
+}
+.xfer.waiting .xfer-status {
+  color: var(--orange-text);
+}
+.xfer.done .tile,
+.xfer.cancelled .tile {
+  opacity: 0.55;
+}
+.xfer .bar {
+  height: 5px;
+}
+.xfer-actions {
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.side-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
 }
 
 .snippets {

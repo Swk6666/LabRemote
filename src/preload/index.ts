@@ -100,8 +100,18 @@ const api: Api = {
     downloadDialog: call('sftp:downloadDialog'),
     readText: call('sftp:readText'),
     writeText: call('sftp:writeText'),
-    onProgress: on('transfer:progress'),
     pathForFile: (file: File) => webUtils.getPathForFile(file)
+  },
+  transfer: {
+    list: call('transfer:list'),
+    pause: call('transfer:pause'),
+    resume: call('transfer:resume'),
+    cancel: call('transfer:cancel'),
+    remove: call('transfer:remove'),
+    clearFinished: call('transfer:clearFinished'),
+    reveal: call('transfer:reveal'),
+    onUpdate: on('transfer:update'),
+    onRemoved: on('transfer:removed')
   },
   forward: {
     list: call('forward:list'),

@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { ActiveForward, DiscoveryState, HostConfig, LocalSettings, ProbeResult, PublicConfig } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
 
 export interface OpenTermOptions {
   hostId: string
@@ -22,6 +22,9 @@ export interface AppState {
   /** 每台主机最近一次「查找新 IP」的状态 */
   discovery: Record<string, DiscoveryState>
   forwards: ActiveForward[]
+  /** 传输队列（所有主机） */
+  transfers: TransferJob[]
+  openTransfers: () => void
   selectedHostId: string | null
   selectHost: (id: string) => void
   openTerminal: (o: OpenTermOptions) => void

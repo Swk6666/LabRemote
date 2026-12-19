@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ActiveForward, DiscoveryState, HostConfig, LocalSettings, ProbeResult, PublicConfig } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
 import { api } from './api'
 import { AppCtx, type AppState, type OpenTermOptions } from './context'
 import { Sidebar } from './components/Sidebar'
@@ -8,6 +8,7 @@ import { HostEditor } from './components/HostEditor'
 import { SettingsModal } from './components/SettingsModal'
 import { TerminalView } from './components/TerminalView'
 import { Welcome } from './components/Welcome'
+import { TransfersModal } from './components/Transfers'
 import { Icon, useUi } from './components/ui'
 
 interface TermTab extends OpenTermOptions {
@@ -31,6 +32,41 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   const [active, setActive] = useState<string>('host')
   const [editor, setEditor] = useState<{ host: HostConfig | null } | null>(null)
   const [settingsTab, setSettingsTab] = useState<string | null>(null)
+  const [transferMap, setTransferMap] = useState<Record<string, TransferJob>>({})
+  const [showTransfers, setShowTransfers] = useState(false)
+  const transfers = useMemo(() => Object.values(transferMap), [transferMap])
+
+  // 传输队列：完成或出错时提示一下（任务在后台跑，用户可能已经切到别的页面）
+  const statusRef = useRef<Record<string, TransferJob['status']>>({})
+  useEffect(() => {
+    let alive = true
+    void api.transfer.list().then((list) => {
+      if (!alive) return
+      for (const j of list) statusRef.current[j.id] = j.status
+      setTransferMap((m) => ({ ...Object.fromEntries(list.map((j) => [j.id, j])), ...m }))
+    })
+    const off1 = api.transfer.onUpdate((j) => {
+      const prev = statusRef.current[j.id]
+      statusRef.current[j.id] = j.status
+      if (prev && prev !== j.status) {
+        if (j.status === 'done') toast(`${j.direction === 'up' ? '上传' : '下载'}完成：${j.name}`, 'ok')
+        else if (j.status === 'failed') toast(`传输出错：${j.name}：${j.error ?? ''}`, 'error')
+      }
+      setTransferMap((m) => ({ ...m, [j.id]: j }))
+    })
+    const off2 = api.transfer.onRemoved((id) =>
+      setTransferMap((m) => {
+        const n = { ...m }
+        delete n[id]
+        return n
+      })
+    )
+    return () => {
+      alive = false
+      off1()
+      off2()
+    }
+  }, [toast])
 
   useEffect(() => {
     const offs = [
@@ -170,6 +206,8 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     probes,
     discovery,
     forwards,
+    transfers,
+    openTransfers: () => setShowTransfers(true),
     selectedHostId,
     selectHost,
     openTerminal,
@@ -238,6 +276,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       </div>
       {editor && <HostEditor host={editor.host} onClose={() => setEditor(null)} />}
       {settingsTab && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
+      {showTransfers && <TransfersModal onClose={() => setShowTransfers(false)} />}
     </AppCtx.Provider>
   )
 }

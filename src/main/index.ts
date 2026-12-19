@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, nativeTheme, powerMonitor, shell, type MenuIt
 import { join } from 'node:path'
 import { store } from './store'
 import { registerIpc } from './ipc'
+import { dropAllConns as dropTransferConns, flush as flushTransfers } from './transfers'
 import { initSync } from './sync'
 import { dropAll, dropPersistentTerminals } from './ssh'
 import { stopAll } from './forward'
@@ -99,15 +100,27 @@ if (!app.requestSingleInstanceLock()) {
     buildMenu()
     createWindow()
     // 睡眠唤醒后旧连接大多已失效，让 tmux 终端立即重连而不是等保活超时
-    powerMonitor.on('resume', () => dropPersistentTerminals())
+    powerMonitor.on('resume', () => {
+      dropPersistentTerminals()
+      // 传输用的连接多半也断了：立即断开，让传输任务马上重连续传
+      dropTransferConns()
+    })
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })
   })
 
-  app.on('before-quit', () => {
-    stopAll()
-    dropAll()
+  // 退出前先把传输进度写下来（最多等 2 秒），下次打开可以接着传
+  let quitting = false
+  app.on('before-quit', (e) => {
+    if (quitting) return
+    quitting = true
+    e.preventDefault()
+    void Promise.race([flushTransfers(), new Promise((r) => setTimeout(r, 2000))]).finally(() => {
+      stopAll()
+      dropAll()
+      app.quit()
+    })
   })
 
   app.on('window-all-closed', () => {

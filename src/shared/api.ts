@@ -19,7 +19,7 @@ import type {
   TermOpenOptions,
   TermOpenResult,
   TmuxSession,
-  TransferProgress
+  TransferJob
 } from './types'
 
 export type Unsubscribe = () => void
@@ -116,16 +116,32 @@ export interface Api {
     mkdir(hostId: string, path: string): Promise<void>
     rename(hostId: string, from: string, to: string): Promise<void>
     remove(hostId: string, paths: string[]): Promise<void>
-    /** 弹出选择框选择本地文件/文件夹上传 */
-    uploadDialog(hostId: string, remoteDir: string, folders: boolean): Promise<boolean>
-    uploadPaths(hostId: string, localPaths: string[], remoteDir: string): Promise<void>
-    /** 弹出选择框选择本地保存目录 */
-    downloadDialog(hostId: string, remotePaths: string[]): Promise<string | null>
+    /** 弹出选择框选择本地文件/文件夹，加入上传队列；返回任务（取消选择返回 null） */
+    uploadDialog(hostId: string, remoteDir: string, folders: boolean): Promise<TransferJob | null>
+    /** 把本地文件（拖拽进来的）加入上传队列 */
+    uploadPaths(hostId: string, localPaths: string[], remoteDir: string): Promise<TransferJob>
+    /** 弹出选择框选择本地保存目录，加入下载队列 */
+    downloadDialog(hostId: string, remotePaths: string[]): Promise<TransferJob | null>
     readText(hostId: string, path: string): Promise<string>
     writeText(hostId: string, path: string, content: string): Promise<void>
-    onProgress(cb: (p: TransferProgress) => void): Unsubscribe
     /** 拖拽进窗口的本地文件的真实路径 */
     pathForFile(file: File): string
+  }
+  /** 文件传输队列 */
+  transfer: {
+    list(): Promise<TransferJob[]>
+    pause(id: string): Promise<void>
+    /** 继续暂停的任务，或重试出错的任务（从断点接着传） */
+    resume(id: string): Promise<void>
+    /** 取消：停止并删除没传完的临时文件，已传完的文件保留 */
+    cancel(id: string): Promise<void>
+    /** 从列表里移除已结束的任务 */
+    remove(id: string): Promise<void>
+    clearFinished(): Promise<void>
+    /** 在系统文件管理器里显示下载好的文件 */
+    reveal(id: string): Promise<void>
+    onUpdate(cb: (job: TransferJob) => void): Unsubscribe
+    onRemoved(cb: (id: string) => void): Unsubscribe
   }
   forward: {
     list(): Promise<ActiveForward[]>

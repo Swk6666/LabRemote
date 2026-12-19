@@ -313,14 +313,51 @@ export interface MoonlightStatus {
   hint?: string
 }
 
-export interface TransferProgress {
+/**
+ * 传输任务状态：
+ * queued 排队中；running 传输中；paused 已暂停（可以接着传）；waiting 网络断了，等一会儿自动重试；
+ * done 完成；failed 出错（可以重试，已传完的部分保留）；cancelled 已取消（临时文件已删除）
+ */
+export type TransferStatus = 'queued' | 'running' | 'paused' | 'waiting' | 'done' | 'failed' | 'cancelled'
+
+/** 一个传输任务（一次上传或下载，可以包含多个文件和文件夹） */
+export interface TransferJob {
   id: string
-  name: string
+  hostId: string
+  hostName: string
   direction: 'up' | 'down'
-  transferred: number
+  /** 显示用的名字，例如 data 或「a.txt 等 3 项」 */
+  name: string
+  /** 目标目录（上传是服务器上的目录，下载是本机目录） */
+  dest: string
+  status: TransferStatus
+  /** 总字节数（还在列出文件时为 0） */
   total: number
-  done: boolean
+  transferred: number
+  files: number
+  filesDone: number
+  /** 正在传的文件（相对路径） */
+  current?: string
+  /** 正在列出文件夹里的文件 */
+  scanning?: boolean
+  /** 正在核对续传文件的 sha256 */
+  verifying?: boolean
+  /** 字节/秒 */
+  speed: number
+  /** 预计剩余秒数 */
+  eta?: number
   error?: string
+  /** 网络断开后已自动重试的次数 */
+  retries: number
+  /** 下次自动重试的时间 */
+  nextRetryAt?: number
+  /** 有文件是从断点接着传的 */
+  resumed?: boolean
+  /** 关闭应用时还没传完，重新打开后处于暂停状态 */
+  interrupted?: boolean
+  createdAt: number
+  startedAt?: number
+  finishedAt?: number
 }
 
 export interface TermOpenOptions {

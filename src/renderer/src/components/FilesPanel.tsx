@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
-import type { HostConfig, SftpEntry, TransferProgress } from '../../../shared/types'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { HostConfig, SftpEntry } from '../../../shared/types'
 import { api, errMsg, formatBytes, formatTime } from '../api'
 import { useApp } from '../context'
 import { AsyncButton, Empty, Icon, Modal, Spinner, useUi } from './ui'
+import { TransferDock } from './Transfers'
 
 function joinPath(dir: string, name: string): string {
   return dir.endsWith('/') ? dir + name : `${dir}/${name}`
@@ -15,7 +16,7 @@ function parentOf(p: string): string {
 }
 
 export function FilesPanel({ host, visible }: { host: HostConfig; visible: boolean }) {
-  const { openTerminal } = useApp()
+  const { openTerminal, transfers } = useApp()
   const { toast, confirm, prompt } = useUi()
   const [path, setPath] = useState<string>(host.defaultDir || '~')
   const [input, setInput] = useState('')
@@ -23,7 +24,6 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [showHidden, setShowHidden] = useState(false)
-  const [transfers, setTransfers] = useState<Record<string, TransferProgress>>({})
   const [dragOver, setDragOver] = useState(false)
   const [editing, setEditing] = useState<{ path: string; text: string; original: string } | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -51,16 +51,18 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
     }
   }, [visible, loaded, load, path])
 
-  useEffect(
-    () =>
-      api.sftp.onProgress((p) => {
-        setTransfers((t) => ({ ...t, [p.id]: p }))
-        if (p.done) {
-          setTimeout(() => setTransfers((t) => Object.fromEntries(Object.entries(t).filter(([k]) => k !== p.id))), p.error ? 10000 : 2500)
-        }
-      }),
-    []
-  )
+  // 上传到当前目录的任务完成（或者传了一部分后停下）时刷新列表
+  const seen = useRef<Record<string, string>>({})
+  useEffect(() => {
+    let changed = false
+    for (const j of transfers) {
+      if (j.hostId !== host.id || j.direction !== 'up') continue
+      const prev = seen.current[j.id]
+      seen.current[j.id] = j.status
+      if (prev && prev !== j.status && j.status !== 'running' && j.status !== 'queued' && (j.dest === path || j.dest === path.replace(/\/+$/, ''))) changed = true
+    }
+    if (changed && visible) void load(path)
+  }, [transfers, host.id, path, visible, load])
 
   const refresh = (): Promise<void> => load(path)
   const shown = (entries ?? []).filter((e) => showHidden || !e.name.startsWith('.'))
@@ -83,9 +85,9 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
     }
   }
 
+  // 下载和上传都只是加入传输队列，进度显示在下面的「传输」区域
   const download = async (paths: string[]): Promise<void> => {
-    const dir = await api.sftp.downloadDialog(host.id, paths)
-    if (dir) toast(`已下载到 ${dir}`, 'ok')
+    await api.sftp.downloadDialog(host.id, paths)
   }
 
   const toggle = (p: string, multi: boolean): void => {
@@ -104,8 +106,6 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
     if (!paths.length) return
     try {
       await api.sftp.uploadPaths(host.id, paths, path)
-      toast(`已上传 ${paths.length} 项`, 'ok')
-      await refresh()
     } catch (err) {
       toast(errMsg(err), 'error')
     }
@@ -145,22 +145,12 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
       </div>
       <div className="toolbar">
         <AsyncButton
-          onClick={async () => {
-            if (await api.sftp.uploadDialog(host.id, path, false)) {
-              toast('上传完成', 'ok')
-              await refresh()
-            }
-          }}
+          onClick={() => api.sftp.uploadDialog(host.id, path, false)}
         >
           <Icon name="upload" /> 上传文件
         </AsyncButton>
         <AsyncButton
-          onClick={async () => {
-            if (await api.sftp.uploadDialog(host.id, path, true)) {
-              toast('上传完成', 'ok')
-              await refresh()
-            }
-          }}
+          onClick={() => api.sftp.uploadDialog(host.id, path, true)}
         >
           <Icon name="upload" /> 上传文件夹
         </AsyncButton>
@@ -259,23 +249,7 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
         )}
       </div>
 
-      {Object.values(transfers).length > 0 && (
-        <div className="transfers">
-          {Object.values(transfers).map((t) => (
-            <div key={t.id} className={`transfer ${t.error ? 'error' : ''}`}>
-              <span>
-                {t.direction === 'up' ? '↑' : '↓'} {t.name}
-              </span>
-              <span className="muted small">
-                {t.error ? t.error : `${formatBytes(t.transferred)} / ${formatBytes(t.total)}${t.done ? ' ✓' : ''}`}
-              </span>
-              <div className="bar">
-                <div className="bar-fill" style={{ width: `${t.total ? (t.transferred / t.total) * 100 : 100}%` }} />
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
+      <TransferDock hostId={host.id} />
 
       {editing && (
         <Modal
