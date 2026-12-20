@@ -96,16 +96,18 @@ export function Sidebar() {
           <Icon name="monitor" />
           <span className="side-btn-text">
             本机
-            <small>{shared ? '其他设备可以控制' : '未开启被控制'}</small>
+            <small>{shared ? '其他电脑可以控制这台' : config.inDeviceGroup ? '已加入我的设备' : '添加电脑 / 加入'}</small>
           </span>
         </button>
-        <button className="btn ghost side-btn" onClick={() => openSettings('sync')} title={settings.lastSyncMessage}>
-          <Icon name="sync" />
-          <span className="side-btn-text">
-            {settings.syncDir ? '同步已开启' : '配置同步'}
-            {settings.syncDir && settings.lastSyncAt ? <small>{formatTime(settings.lastSyncAt)}</small> : null}
-          </span>
-        </button>
+        {(settings.syncDir || !config.inDeviceGroup) && (
+          <button className="btn ghost side-btn" onClick={() => openSettings('sync')} title={settings.lastSyncMessage}>
+            <Icon name="sync" />
+            <span className="side-btn-text">
+              {settings.syncDir ? '同步已开启' : '配置同步'}
+              {settings.syncDir && settings.lastSyncAt ? <small>{formatTime(settings.lastSyncAt)}</small> : null}
+            </span>
+          </button>
+        )}
         <button className="btn ghost side-btn" onClick={() => openSettings()}>
           <Icon name="settings" />
           <span className="side-btn-text">设置</span>

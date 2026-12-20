@@ -10,6 +10,8 @@ import type {
   ImageInfo,
   LocalDevice,
   LocalSettings,
+  DeviceInvite,
+  MoonlightInstallProgress,
   MoonlightStatus,
   ProbeResult,
   PublicConfig,
@@ -36,6 +38,13 @@ export interface MoonlightState {
 
 export interface ImportResult {
   hosts: number
+}
+
+export interface JoinResult extends ImportResult {
+  /** 本机原有、合并后保留下来的主机数 */
+  kept: number
+  /** 本机已经是最新的，什么都没变 */
+  upToDate: boolean
 }
 
 export interface Api {
@@ -73,6 +82,10 @@ export interface Api {
     exportText(password: string): Promise<string>
     importFile(password: string): Promise<ImportResult | null>
     importText(text: string, password: string): Promise<ImportResult>
+    /** 粘贴邀请码 + 配对码加入我的设备（以前的配置码 + 导出密码也行） */
+    join(text: string, pin: string): Promise<JoinResult>
+    /** 马上和我的其他电脑同步一次（经 SSH，不需要网盘） */
+    peerNow(): Promise<string>
     onStatus(cb: (msg: string) => void): Unsubscribe
   }
   ssh: {
@@ -157,6 +170,10 @@ export interface Api {
     verifySunshine(user: string, password: string): Promise<boolean>
     openSunshineWeb(): Promise<void>
     sunshineDownload(): Promise<void>
+    /** 一键「让其他电脑控制这台」：开 SSH 服务 → 授权密钥 → 加入我的设备 */
+    enableControl(opts: { name?: string; sunshineUser?: string; sunshinePassword?: string }): Promise<{ device: LocalDevice; message: string }>
+    /** 「添加电脑」：生成邀请码（已复制到剪贴板）和配对码 */
+    createInvite(): Promise<DeviceInvite>
   }
   forward: {
     list(): Promise<ActiveForward[]>
@@ -173,6 +190,9 @@ export interface Api {
     listApps(hostId: string): Promise<{ paired: boolean; apps: string[]; output: string }>
     sunshineApps(hostId: string): Promise<string[]>
     restartSunshine(hostId: string): Promise<string>
+    /** 下载并安装 Moonlight（不需要管理员权限） */
+    install(): Promise<string>
+    onInstallProgress(cb: (p: MoonlightInstallProgress) => void): Unsubscribe
     onState(cb: (s: MoonlightState) => void): Unsubscribe
     onPaired(cb: (s: { hostId: string; ok: boolean }) => void): Unsubscribe
   }

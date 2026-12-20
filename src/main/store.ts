@@ -2,6 +2,7 @@
 import { app, safeStorage } from 'electron'
 import { promises as fs, mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type {
   HostConfig,
@@ -28,6 +29,11 @@ export interface FullConfig {
    * 没有的话说明只是同步时被别的电脑的旧配置覆盖了，它会把自己重新加回来
    */
   removedDevices?: string[]
+  /**
+   * 设备组密钥（随机 32 字节，base64）。电脑之间直接同步时，放在各台电脑上的同步信箱文件用它加密；
+   * 只有加入了「我的设备」（拿到了这份配置）的电脑才有
+   */
+  groupKey?: string
 }
 
 interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword'> {
@@ -131,7 +137,8 @@ class Store extends EventEmitter {
       updatedAt: this.config.updatedAt,
       hosts: this.config.hosts.map(maskHost),
       keys: this.config.keys.map(({ privateKey: _p, passphrase, ...k }) => ({ ...k, hasPassphrase: !!passphrase })),
-      globalSnippets: this.config.globalSnippets
+      globalSnippets: this.config.globalSnippets,
+      inDeviceGroup: !!this.config.groupKey
     }
   }
 
@@ -233,6 +240,15 @@ class Store extends EventEmitter {
     if (used) throw new Error(`密钥正在被主机「${used.name}」使用`)
     this.config.keys = this.config.keys.filter((k) => k.id !== id)
     this.commit()
+  }
+
+  /** 设备组密钥：还没有就生成一个（会随配置同步） */
+  ensureGroupKey(): string {
+    if (!this.config.groupKey) {
+      this.config.groupKey = randomBytes(32).toString('base64')
+      this.commit()
+    }
+    return this.config.groupKey
   }
 
   setGlobalSnippets(snippets: Snippet[]): void {

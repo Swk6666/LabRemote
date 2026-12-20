@@ -1,45 +1,78 @@
 import { useState } from 'react'
+import { api } from '../api'
 import { useApp } from '../context'
-import { AppIcon, Tile } from './ui'
-import { ImportPanel, SyncDirSetup } from './SyncPanels'
+import { AppIcon, Tile, useUi } from './ui'
+import { ImportPanel, JoinPanel, SyncDirSetup } from './SyncPanels'
+
+const isMac = api.platform === 'darwin'
 
 export function Welcome() {
-  const { editHost, config } = useApp()
-  const [mode, setMode] = useState<'choose' | 'sync' | 'import'>('choose')
+  const { editHost, config, openSettings } = useApp()
+  const { confirm } = useUi()
+  const [mode, setMode] = useState<'choose' | 'join' | 'sync' | 'import'>('choose')
   return (
     <div className="welcome scroll">
       <div className="welcome-inner">
         <div className="welcome-hero">
           <AppIcon size={84} />
           <h1>LabRemote</h1>
-          <p className="muted">实验室服务器的一站式入口：SSH 终端、Moonlight 远程桌面、Docker 容器、文件传输、端口转发。</p>
-          {config.hosts.length > 0 && <p>从左侧选择一台主机开始。</p>}
+          <p className="muted">在自己的几台电脑之间远程桌面、开终端、传文件；实验室服务器的 Docker 容器、端口转发也在这里管理。</p>
+          {config.hosts.length > 0 && <p>从左侧选择一台电脑开始。</p>}
         </div>
         {mode === 'choose' && (
-          <div className="welcome-cards">
-            <button className="welcome-card" onClick={() => editHost(null)}>
-              <Tile icon="plus" color="blue" large />
-              <b>添加实验室服务器</b>
-              <span className="muted small">第一台电脑：填写 IP 和用户名，生成并部署密钥</span>
-            </button>
-            <button className="welcome-card" onClick={() => setMode('sync')}>
-              <Tile icon="sync" color="green" large />
-              <b>从同步目录加载</b>
-              <span className="muted small">其他电脑已经开启了网盘同步：选同一个文件夹，输入同步密码</span>
-            </button>
-            <button className="welcome-card" onClick={() => setMode('import')}>
-              <Tile icon="download" color="orange" large />
-              <b>粘贴配置码 / 导入文件</b>
-              <span className="muted small">没有网盘也行：在已配置好的电脑上导出，发过来导入</span>
-            </button>
-          </div>
+          <>
+            <div className="welcome-cards">
+              <button className="welcome-card" onClick={() => setMode('join')}>
+                <Tile icon="link" color="blue" large />
+                <b>加入我的设备</b>
+                <span className="muted small">已经有电脑在用 LabRemote：在那台电脑上点「添加电脑」，把邀请码和配对码填过来</span>
+              </button>
+              <button className="welcome-card" onClick={() => openSettings('device')}>
+                <Tile icon="monitor" color="green" large />
+                <b>让其他电脑控制这台</b>
+                <span className="muted small">这是要被控制的电脑（比如实验室的电脑）：一键开启，再用「添加电脑」把其他电脑加进来</span>
+              </button>
+              <button className="welcome-card" onClick={() => editHost(null)}>
+                <Tile icon="plus" color="orange" large />
+                <b>添加服务器</b>
+                <span className="muted small">没装 LabRemote 的 Linux 服务器：填写 IP 和用户名，生成并部署密钥</span>
+              </button>
+            </div>
+            <div className="welcome-more muted small">
+              其他方式：
+              <button className="btn ghost small" onClick={() => setMode('sync')}>
+                从网盘同步目录加载
+              </button>
+              <button className="btn ghost small" onClick={() => setMode('import')}>
+                导入配置文件
+              </button>
+            </div>
+          </>
         )}
         {mode !== 'choose' && (
           <div className="card welcome-form">
             <button className="btn ghost small" onClick={() => setMode('choose')}>
               ← 返回
             </button>
-            {mode === 'sync' ? <SyncDirSetup /> : <ImportPanel />}
+            {mode === 'join' ? (
+              <JoinPanel
+                onDone={async (r) => {
+                  // 加入后左边就有电脑了，这一页会换成那台电脑；Mac 一般只用来控制别人，不用再问
+                  if (isMac || r.upToDate) return
+                  if (
+                    await confirm('左侧列表里就是你的其他电脑。要让它们也能控制这台电脑吗？以后也可以在左下角「本机」里开启。', {
+                      title: '已加入我的设备',
+                      okText: '去开启'
+                    })
+                  )
+                    openSettings('device')
+                }}
+              />
+            ) : mode === 'sync' ? (
+              <SyncDirSetup />
+            ) : (
+              <ImportPanel />
+            )}
           </div>
         )}
         <div className="welcome-tips muted small">

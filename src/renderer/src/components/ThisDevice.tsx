@@ -1,9 +1,10 @@
-// 设置 →「本机」：让我的其他设备控制这台电脑
+// 设置 →「本机」：一键让其他电脑控制这台；「添加电脑」把其他电脑加进来；用邀请码加入
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { OS_LABEL, type LocalDevice, type RouteKind } from '../../../shared/types'
-import { api, errMsg } from '../api'
+import { OS_LABEL, type DeviceInvite, type LocalDevice, type RouteKind } from '../../../shared/types'
+import { api, errMsg, formatTime } from '../api'
 import { useApp } from '../context'
 import { ROUTE_COLOR, ROUTE_ICON } from '../hostStatus'
+import { JoinPanel } from './SyncPanels'
 import { AsyncButton, Field, Icon, Spinner, Tile, useUi } from './ui'
 
 const KIND_LABEL: Partial<Record<RouteKind, string>> = { lan: '校园网', ipv6: '公网 IPv6', tailscale: 'Tailscale', zerotier: 'ZeroTier', custom: '其他网卡' }
@@ -24,8 +25,32 @@ function Check(props: { ok: boolean; title: string; detail: ReactNode; children?
   )
 }
 
-export function DeviceTab({ goTab }: { goTab: (tab: string) => void }) {
-  const { settings } = useApp()
+/** 「添加电脑」生成的邀请：邀请码已经复制，配对码只在这里显示 */
+function InviteBox({ invite, onClose }: { invite: DeviceInvite; onClose: () => void }) {
+  const { toast } = useUi()
+  return (
+    <div className="invite-box">
+      <div>
+        <b>邀请码已复制。</b>用微信 / QQ / 邮件发到要加入的电脑上，在那台电脑的 LabRemote 里点「加入我的设备」粘贴，再输入配对码：
+      </div>
+      <div className="invite-pin mono" aria-label="配对码">
+        {invite.pin.slice(0, 4)} {invite.pin.slice(4)}
+      </div>
+      <div className="muted small">配对码只在这里显示，不要和邀请码一起发：邀请码里有登录密钥，两样都拿到才能解开。</div>
+      <div className="row">
+        <AsyncButton className="small" onClick={() => api.sys.copy(invite.code).then(() => toast('已复制邀请码', 'ok'))}>
+          <Icon name="copy" size={14} /> 再复制一次邀请码
+        </AsyncButton>
+        <button className="btn small ghost" onClick={onClose}>
+          完成
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
+  const { settings, config } = useApp()
   const { toast, confirm } = useUi()
   const [d, setD] = useState<LocalDevice | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -33,6 +58,9 @@ export function DeviceTab({ goTab }: { goTab: (tab: string) => void }) {
   const [sunUser, setSunUser] = useState('')
   const [sunPass, setSunPass] = useState('')
   const [checking, setChecking] = useState(false)
+  const [invite, setInvite] = useState<DeviceInvite | null>(null)
+  const [showJoin, setShowJoin] = useState(false)
+  const [justEnabled, setJustEnabled] = useState(false)
 
   const load = useCallback(async () => {
     setChecking(true)
@@ -58,32 +86,168 @@ export function DeviceTab({ goTab }: { goTab: (tab: string) => void }) {
   }
 
   const os = OS_LABEL[d.os]
+  const isMac = d.os === 'macos'
   const ready = d.ssh.running && d.ssh.keyAuthorized
   const hasMesh = d.addresses.some((a) => a.kind === 'tailscale' || a.kind === 'zerotier')
+  const others = config.hosts.filter((h) => h.deviceId && h.deviceId !== settings.deviceId)
   const shareOpts = () => ({ name: name.trim() || undefined, sunshineUser: sunUser.trim() || undefined, sunshinePassword: sunPass || undefined })
+
+  const enable = async (): Promise<void> => {
+    const r = await api.device.enableControl(shareOpts())
+    setD(r.device)
+    setSunPass('')
+    toast(r.message, 'ok')
+    if (r.device.shared) setJustEnabled(true)
+  }
 
   return (
     <div className="device-tab">
       <p className="muted small">
-        在每台电脑的 LabRemote 里打开一次，这台电脑就会出现在你其他电脑的主机列表里：远程桌面、终端、传文件都能用，宿舍和实验室可以互相控制。
-        它的地址变了会自动更新（开着 LabRemote 时每分钟检查一次）。
+        在要被控制的电脑上点「让其他电脑控制这台」，再用「添加电脑」把你的其他电脑加进来：它们的列表里就会出现这台，远程桌面、终端、传文件都能用。
+        电脑之间经 SSH 直接同步，不需要网盘；这台电脑的地址变了也会自动更新。
       </p>
-
-      {!settings.syncDir && (
-        <div className="notice warn row">
-          <span className="flex1">还没有设置同步：加入后其他电脑看不到这台电脑。先设置同步目录，或者加入后重新导出配置码给其他电脑。</span>
-          <button className="btn small" onClick={() => goTab('sync')}>
-            去设置同步
-          </button>
-        </div>
-      )}
 
       <div className="card">
         <div className="card-title">
-          <Tile icon={d.os === 'linux' ? 'server' : 'monitor'} color="indigo" /> 这台电脑
+          <Tile icon={d.os === 'linux' ? 'server' : 'monitor'} color={d.shared ? 'green' : 'gray'} /> 让其他电脑控制这台
+          {d.shared && <span className="pill ok">已开启</span>}
           <span className="muted small">
             {os} · {d.username}@{d.hostname}
           </span>
+        </div>
+
+        {isMac && !d.shared && (
+          <p className="muted small">Mac 一般只用来控制其他电脑，不用开启这项：在要控制的电脑上开启后点「添加电脑」，邀请码在下面「用邀请码加入」里填。</p>
+        )}
+        {d.shared && !ready && (
+          <div className="notice warn row">
+            <span className="flex1">其他电脑现在登录不了这台：{!d.ssh.running ? 'SSH 服务没有运行' : '登录密钥没有授权'}。</span>
+            <AsyncButton className="small primary" onClick={enable}>
+              一键修复
+            </AsyncButton>
+          </div>
+        )}
+
+        <div className="form-grid device-form">
+          <Field label="在其他电脑上显示的名字">
+            <input className="input" value={name} placeholder={d.shared ? '不改就留空' : d.hostname} onChange={(e) => setName(e.target.value)} />
+          </Field>
+          <div />
+          {(d.sunshine.running || d.sunshine.hasAccount) && (
+            <>
+              <Field label="Sunshine 网页用户名" hint="填了以后，其他电脑点「远程桌面」会自动配对">
+                <input className="input" value={sunUser} placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : '例如 admin'} onChange={(e) => setSunUser(e.target.value)} />
+              </Field>
+              <Field label="Sunshine 网页密码">
+                <input
+                  className="input"
+                  type="password"
+                  value={sunPass}
+                  placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : ''}
+                  onChange={(e) => setSunPass(e.target.value)}
+                />
+              </Field>
+            </>
+          )}
+        </div>
+
+        <div className="row">
+          {d.shared ? (
+            <>
+              <AsyncButton
+                className="primary"
+                onClick={async () => {
+                  setD(await api.device.share(shareOpts()))
+                  setSunPass('')
+                  toast('已更新', 'ok')
+                }}
+              >
+                保存修改
+              </AsyncButton>
+              <span className="flex1" />
+              <AsyncButton
+                className="danger ghost"
+                onClick={async () => {
+                  if (!(await confirm('从「我的设备」里移除这台电脑？其他电脑同步后就看不到它了。SSH 服务和已授权的密钥不会改动。', { okText: '移除', danger: true })))
+                    return
+                  setD(await api.device.unshare())
+                  setJustEnabled(false)
+                }}
+              >
+                不再让其他设备控制
+              </AsyncButton>
+            </>
+          ) : (
+            <>
+              <AsyncButton className={isMac ? '' : 'primary'} onClick={enable}>
+                <Icon name="check" /> 让其他电脑控制这台
+              </AsyncButton>
+              <span className="muted small">
+                {ready
+                  ? '已经准备好了，点一下就行'
+                  : isMac
+                    ? '会打开系统设置：在「共享」里打开「远程登录」后再点一次'
+                    : d.ssh.running
+                      ? '会给其他电脑授权登录密钥'
+                      : '会开启 SSH 服务并授权登录密钥，需要在弹出的窗口里确认管理员权限'}
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          <Tile icon="layers" color="blue" /> 我的设备
+          {others.length > 0 && <span className="muted small">{others.length} 台可以控制的电脑</span>}
+          <span className="flex1" />
+          {config.inDeviceGroup && (
+            <AsyncButton className="small" onClick={async () => toast(await api.sync.peerNow(), 'ok')} title="马上和其他电脑核对一次配置">
+              <Icon name="sync" size={14} /> 立即同步
+            </AsyncButton>
+          )}
+        </div>
+        {justEnabled && others.length === 0 && (
+          <div className="notice row">
+            <span className="flex1">下一步：点「添加电脑」，在你的其他电脑上用邀请码加入，它们就能控制这台了。</span>
+          </div>
+        )}
+        {config.inDeviceGroup && settings.peerSyncAt ? (
+          <p className="muted small">
+            电脑之间自动同步 · {settings.peerSyncMessage} · {formatTime(settings.peerSyncAt)}
+          </p>
+        ) : null}
+        <div className="row">
+          <AsyncButton
+            className="primary"
+            onClick={async () => {
+              setShowJoin(false)
+              setInvite(await api.device.createInvite())
+            }}
+          >
+            <Icon name="plus" /> 添加电脑
+          </AsyncButton>
+          <button
+            className="btn"
+            onClick={() => {
+              setInvite(null)
+              setShowJoin((v) => !v)
+            }}
+          >
+            用邀请码加入…
+          </button>
+        </div>
+        {invite && <InviteBox invite={invite} onClose={() => setInvite(null)} />}
+        {showJoin && (
+          <div className="invite-box">
+            <JoinPanel onDone={() => setShowJoin(false)} />
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          <Tile icon="info" color="indigo" /> 检测详情
           <span className="flex1" />
           <AsyncButton className="small" onClick={load} disabled={checking}>
             <Icon name="refresh" size={14} /> 重新检测
@@ -106,7 +270,7 @@ export function DeviceTab({ goTab }: { goTab: (tab: string) => void }) {
           >
             {!d.ssh.running && (
               <AsyncButton
-                className="small primary"
+                className="small"
                 onClick={async () => {
                   toast(await api.device.enableSsh(), 'ok')
                   await load()
@@ -128,9 +292,9 @@ export function DeviceTab({ goTab }: { goTab: (tab: string) => void }) {
                   : '还没有密钥：授权时会自动生成一把，并随配置同步到其他电脑'
             }
           >
-            {!d.ssh.keyAuthorized && (
+            {!d.ssh.keyAuthorized && d.ssh.running && (
               <AsyncButton
-                className="small primary"
+                className="small"
                 onClick={async () => {
                   setD(await api.device.authorizeKey())
                   toast('已授权密钥', 'ok')
@@ -149,7 +313,7 @@ export function DeviceTab({ goTab }: { goTab: (tab: string) => void }) {
               d.sunshine.running
                 ? d.sunshine.hasAccount
                   ? '正在运行，已保存网页账号：其他电脑可以一键配对'
-                  : '正在运行。在下面填上 Sunshine 网页的登录账号，其他电脑就能一键配对'
+                  : '正在运行。在上面填上 Sunshine 网页的登录账号，其他电脑就能自动配对'
                 : d.sunshine.installed
                   ? '已安装，但没有运行：打开 Sunshine 后再检测'
                   : `没有安装：只用终端和文件的话可以不装。要远程桌面就装上 Sunshine${d.os === 'macos' ? '（macOS 上需要允许屏幕录制和辅助功能）' : ''}`
@@ -197,78 +361,6 @@ export function DeviceTab({ goTab }: { goTab: (tab: string) => void }) {
             </span>
           </div>
         )}
-      </div>
-
-      <div className="card">
-        <div className="card-title">
-          <Tile icon="layers" color={d.shared ? 'green' : 'gray'} /> 我的设备
-          {d.shared && <span className="pill ok">其他电脑可以控制这台</span>}
-        </div>
-        <div className="form-grid device-form">
-          <Field label="在其他电脑上显示的名字">
-            <input className="input" value={name} placeholder={d.shared ? '不改就留空' : d.hostname} onChange={(e) => setName(e.target.value)} />
-          </Field>
-          <div />
-          {d.sunshine.running && (
-            <>
-              <Field label="Sunshine 网页用户名" hint="用来让其他电脑一键配对，可以不填">
-                <input className="input" value={sunUser} placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : '例如 admin'} onChange={(e) => setSunUser(e.target.value)} />
-              </Field>
-              <Field label="Sunshine 网页密码">
-                <input
-                  className="input"
-                  type="password"
-                  value={sunPass}
-                  placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : ''}
-                  onChange={(e) => setSunPass(e.target.value)}
-                />
-              </Field>
-            </>
-          )}
-        </div>
-        <div className="row">
-          {d.shared ? (
-            <>
-              <AsyncButton
-                className="primary"
-                onClick={async () => {
-                  setD(await api.device.share(shareOpts()))
-                  setSunPass('')
-                  toast('已更新', 'ok')
-                }}
-              >
-                保存修改
-              </AsyncButton>
-              <span className="flex1" />
-              <AsyncButton
-                className="danger ghost"
-                onClick={async () => {
-                  if (!(await confirm('从「我的设备」里移除这台电脑？其他电脑同步后就看不到它了。SSH 服务和已授权的密钥不会改动。', { okText: '移除', danger: true })))
-                    return
-                  setD(await api.device.unshare())
-                }}
-              >
-                不再让其他设备控制
-              </AsyncButton>
-            </>
-          ) : (
-            <>
-              <AsyncButton
-                className="primary"
-                disabled={!ready}
-                title={ready ? undefined : '先开启 SSH 服务并授权密钥'}
-                onClick={async () => {
-                  setD(await api.device.share(shareOpts()))
-                  setSunPass('')
-                  toast(settings.syncDir ? '已加入我的设备，其他电脑同步后就能看到' : '已加入我的设备。没有设置同步：需要重新导出配置码给其他电脑', 'ok')
-                }}
-              >
-                <Icon name="check" /> 让我的其他设备控制这台电脑
-              </AsyncButton>
-              {!ready && <span className="muted small">先完成上面的 SSH 服务和登录密钥</span>}
-            </>
-          )}
-        </div>
       </div>
     </div>
   )

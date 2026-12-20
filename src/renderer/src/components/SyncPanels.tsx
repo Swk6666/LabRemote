@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api, formatTime } from '../api'
+import type { JoinResult } from '../../../shared/api'
 import { useApp } from '../context'
 import { AsyncButton, Field, Icon, useUi } from './ui'
 
@@ -61,6 +62,44 @@ export function SyncDirSetup({ onDone }: { onDone?: () => void }) {
 }
 
 /** 从配置文件或配置码导入 */
+/** 新电脑加入我的设备：粘贴另一台电脑「添加电脑」给的邀请码，输入配对码（以前的配置码 + 导出密码也行） */
+export function JoinPanel({ onDone }: { onDone?: (r: JoinResult) => void }) {
+  const { toast } = useUi()
+  const [text, setText] = useState('')
+  const [pin, setPin] = useState('')
+
+  return (
+    <div className="form-grid">
+      <Field label="邀请码" wide hint="在已经用着 LabRemote 的电脑上：左下角「本机」→「添加电脑」，邀请码会自动复制，用微信 / QQ / 邮件发过来粘贴到这里">
+        <textarea className="input mono" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="LABREMOTE1:..." spellCheck={false} />
+      </Field>
+      <Field label="配对码" wide hint="那台电脑上显示的 8 位字母和数字，不区分大小写。以前导出的配置码在这里填导出密码">
+        <input className="input mono" value={pin} placeholder="例如 K7M2 QX9P" autoComplete="off" spellCheck={false} onChange={(e) => setPin(e.target.value)} />
+      </Field>
+      <div className="wide row">
+        <AsyncButton
+          className="primary"
+          disabled={!text.trim() || !pin.trim()}
+          onClick={async () => {
+            const r = await api.sync.join(text, pin)
+            toast(
+              r.upToDate
+                ? '本机已经有这份配置了，是最新的'
+                : `已加入我的设备：共 ${r.hosts} 台电脑和服务器${r.kept ? `（本机原有的 ${r.kept} 台也保留了）` : ''}`,
+              'ok'
+            )
+            setText('')
+            setPin('')
+            onDone?.(r)
+          }}
+        >
+          <Icon name="check" /> 加入
+        </AsyncButton>
+      </div>
+    </div>
+  )
+}
+
 export function ImportPanel({ onDone }: { onDone?: () => void }) {
   const { toast, confirm } = useUi()
   const { config } = useApp()

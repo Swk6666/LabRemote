@@ -14,6 +14,8 @@ import * as netTools from './net-tools'
 import * as routes from './routes'
 import * as keys from './keys'
 import * as sync from './sync'
+import * as peersync from './peersync'
+import { installMoonlight, installEvents } from './moonlight-install'
 import * as integ from './integrations'
 import * as tmux from './tmux'
 import * as discovery from './discovery'
@@ -133,6 +135,8 @@ export function registerIpc(): void {
     return files ? sync.importFrom({ kind: 'file', path: files[0] }, password, false) : null
   })
   handle('sync:importText', (_e, text: string, password: string) => sync.importFrom({ kind: 'text', text }, password, false))
+  handle('sync:join', (_e, text: string, pin: string) => sync.joinWithCode(text, pin))
+  handle('sync:peerNow', () => peersync.syncAll())
 
   // ---- SSH / 终端 ----
   handle('ssh:test', async (_e, hostId: string) => {
@@ -244,6 +248,7 @@ export function registerIpc(): void {
   handle('moonlight:listApps', (_e, hostId: string) => moon.listApps(hostId))
   handle('moonlight:sunshineApps', (_e, hostId: string) => sunshine.listSunshineApps(hostId))
   handle('moonlight:restartSunshine', (_e, hostId: string) => moon.restartSunshine(hostId))
+  handle('moonlight:install', () => installMoonlight())
 
   // ---- 网络 ----
   handle('net:probe', (_e, ids: string[]) =>
@@ -265,6 +270,12 @@ export function registerIpc(): void {
   handle('device:verifySunshine', (_e, user: string, password: string) => device.verifySunshine(user, password))
   handle('device:openSunshineWeb', () => device.openSunshineWeb())
   handle('device:sunshineDownload', () => shell.openExternal(device.sunshineDownloadUrl()))
+  handle('device:enableControl', (_e, opts: device.ShareOptions) => device.enableControl(opts ?? {}))
+  handle('device:createInvite', async () => {
+    const inv = await sync.createInvite()
+    clipboard.writeText(inv.code)
+    return inv
+  })
 
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {
@@ -283,6 +294,8 @@ export function registerIpc(): void {
   store.on('config-changed', () => broadcast('config:changed', store.getPublic()))
   store.on('settings-changed', () => broadcast('settings:changed', store.getSettings()))
   sync.syncEvents.on('status', (m: string) => broadcast('sync:status', m))
+  peersync.peerEvents.on('status', (m: string) => broadcast('sync:status', m))
+  installEvents.on('progress', (p) => broadcast('moonlight:installProgress', p))
   fwd.forwardEvents.on('changed', (l) => broadcast('forward:changed', l))
   transfers.transferEvents.on('update', (j) => broadcast('transfer:update', j))
   transfers.transferEvents.on('removed', (id) => broadcast('transfer:removed', id))
@@ -292,6 +305,7 @@ export function registerIpc(): void {
   discovery.initDiscovery()
   routes.initRoutes()
   device.initDevice()
+  peersync.initPeerSync()
   routes.routeEvents.on('changed', (hostId: string) => broadcast('net:routeChanged', hostId))
   // 已经写入过 ~/.ssh/config 的话，主机地址等变化（包括从其他电脑同步过来的）自动更新那个区块，ssh lab 一直可用
   let sshCfgTimer: ReturnType<typeof setTimeout> | null = null

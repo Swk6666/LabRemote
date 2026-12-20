@@ -116,6 +116,8 @@ export interface PublicConfig {
   hosts: HostConfig[]
   keys: SshKeyInfo[]
   globalSnippets: Snippet[]
+  /** 已经加入「我的设备」（有设备组密钥）：电脑之间会直接同步配置 */
+  inDeviceGroup?: boolean
 }
 
 /** 只属于本机、不参与同步的设置 */
@@ -137,6 +139,23 @@ export interface LocalSettings {
   shareDevice?: boolean
   /** Windows 管理员账户：已经用管理员权限授权过的密钥（普通权限读不了那个文件，只能记下来） */
   deviceKeyAuthorized?: string
+  /** 上次和我的其他电脑直接同步（经 SSH）的时间和结果 */
+  peerSyncAt?: number
+  peerSyncMessage?: string
+}
+
+/** 「添加电脑」生成的邀请：邀请码发到新电脑上粘贴，配对码在新电脑上输入 */
+export interface DeviceInvite {
+  code: string
+  pin: string
+}
+
+/** 一键安装 Moonlight 的进度 */
+export interface MoonlightInstallProgress {
+  phase: 'download' | 'install' | 'done' | 'error'
+  received?: number
+  total?: number
+  message?: string
 }
 
 /** 本机作为被控电脑的状态（设置 →「本机」） */

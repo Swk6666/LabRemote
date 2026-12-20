@@ -5,6 +5,7 @@ import { api, errMsg, formatBytes, formatDuration } from '../api'
 import { useApp } from '../context'
 import { AsyncButton, Bar, Icon, Ring, Spinner, Tile, useUi } from './ui'
 import { useDiscoveryActions } from './DiscoveryBar'
+import { useMoonlightInstall } from './MoonlightInstall'
 import { hostPort, hostStatus, ROUTE_COLOR, ROUTE_ICON, hostFeatures } from '../hostStatus'
 
 function usePolling(fn: () => Promise<void>, ms: number, enabled: boolean): void {
@@ -432,6 +433,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
   const [lastError, setLastError] = useState<string | null>(null)
   const [pin, setPin] = useState<string | null>(null)
   const sunshineUp = probes[host.id]?.sunshine != null
+  const installer = useMoonlightInstall()
 
   useEffect(() => {
     void api.moonlight.status().then(setMl)
@@ -495,11 +497,20 @@ function MoonlightCard({ host }: { host: HostConfig }) {
         <div className="notice warn">
           {ml.hint}
           <div className="row">
+            <AsyncButton
+              className="primary"
+              onClick={async () => {
+                if (await installer.install()) setMl(await api.moonlight.status())
+              }}
+            >
+              <Icon name="download" /> 一键安装
+            </AsyncButton>
             <AsyncButton onClick={() => api.sys.openExternal('https://github.com/moonlight-stream/moonlight-qt/releases')}>
-              <Icon name="link" /> 下载 Moonlight
+              <Icon name="link" /> 官网下载
             </AsyncButton>
             <AsyncButton onClick={() => api.settings.chooseMoonlight().then(() => api.moonlight.status().then(setMl))}>手动指定路径…</AsyncButton>
           </div>
+          {installer.progress && <div className="install-progress">{installer.progress}</div>}
         </div>
       )}
       <div className="row">

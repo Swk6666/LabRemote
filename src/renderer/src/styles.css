@@ -2308,3 +2308,37 @@ input[type='radio'] {
   height: 16px;
   border-radius: 5px;
 }
+
+/* 首页「其他方式」、本机页的邀请 */
+.welcome-more {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -14px 0 22px;
+}
+.invite-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border-radius: var(--r);
+  background: var(--fill-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.invite-pin {
+  align-self: flex-start;
+  padding: 6px 16px;
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: var(--card-shadow);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  user-select: all;
+}
+.install-progress {
+  font-size: 12px;
+  color: var(--text-2);
+}

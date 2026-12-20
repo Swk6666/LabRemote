@@ -53,6 +53,8 @@ const api: Api = {
     exportText: call('sync:exportText'),
     importFile: call('sync:importFile'),
     importText: call('sync:importText'),
+    join: call('sync:join'),
+    peerNow: call('sync:peerNow'),
     onStatus: on('sync:status')
   },
   ssh: {
@@ -121,7 +123,9 @@ const api: Api = {
     enableSsh: call('device:enableSsh'),
     verifySunshine: call('device:verifySunshine'),
     openSunshineWeb: call('device:openSunshineWeb'),
-    sunshineDownload: call('device:sunshineDownload')
+    sunshineDownload: call('device:sunshineDownload'),
+    enableControl: call('device:enableControl'),
+    createInvite: call('device:createInvite')
   },
   forward: {
     list: call('forward:list'),
@@ -138,6 +142,8 @@ const api: Api = {
     listApps: call('moonlight:listApps'),
     sunshineApps: call('moonlight:sunshineApps'),
     restartSunshine: call('moonlight:restartSunshine'),
+    install: call('moonlight:install'),
+    onInstallProgress: on('moonlight:installProgress'),
     onState: on('moonlight:state'),
     onPaired: on('moonlight:paired')
   },

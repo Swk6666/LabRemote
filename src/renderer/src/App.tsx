@@ -76,7 +76,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       api.forward.onChanged(setForwards),
       api.sync.onStatus((m) => {
         if (/失败/.test(m)) toast(m, 'error')
-        else if (/拉取/.test(m)) toast(m, 'ok')
+        else if (/拉取|^已从|^已收到/.test(m)) toast(m, 'ok')
       })
     ]
     return () => offs.forEach((f) => f())

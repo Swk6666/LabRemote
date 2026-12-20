@@ -19,6 +19,7 @@ import { LEARN_SCRIPT, VIRTUAL_IFACE, inCgnat, nextRoutes, parseLearn, type IfAd
 import { findMoonlight } from './moonlight'
 import { ipToInt, isIPv4 } from './discovery'
 import { syncNow } from './sync'
+import { syncLocal } from './peersync'
 
 const SUNSHINE_WEB_PORT = 47990
 const SUNSHINE_STREAM_PORT = 47989
@@ -473,6 +474,8 @@ let lastOwn: HostConfig | undefined
 
 /** 加入（或更新）我的设备 */
 export async function share(opts: ShareOptions): Promise<LocalDevice> {
+  // 电脑之间直接同步要用设备组密钥加密本机的同步信箱
+  store.ensureGroupKey()
   const id = deviceId()
   const os = localOs()
   const port = sshPort()
@@ -534,6 +537,31 @@ export async function share(opts: ShareOptions): Promise<LocalDevice> {
   return info()
 }
 
+/**
+ * 一键「让其他电脑控制这台」：没开 SSH 服务就开（会弹出系统授权）→ 授权密钥 → 加入我的设备。
+ * macOS 要用户自己在系统设置里打开「远程登录」，打开设置后先返回
+ */
+export async function enableControl(opts: ShareOptions): Promise<{ device: LocalDevice; message: string }> {
+  store.ensureGroupKey()
+  const port = sshPort()
+  const sshUp = async (): Promise<boolean> => (await tcpProbe('127.0.0.1', port, 1500)) !== null
+  if (!(await sshUp())) {
+    const msg = await enableSsh()
+    if (localOs() === 'macos') return { device: await info(), message: msg }
+    for (let i = 0; i < 15 && !(await sshUp()); i++) await new Promise((r) => setTimeout(r, 1000))
+    if (!(await sshUp())) throw new Error('SSH 服务还没有启动起来，稍等几秒再点一次')
+  }
+  const key = deviceKey(true)
+  if (!key) throw new Error('没有可用的密钥')
+  if (!(await loginTest(port, key))) {
+    await authorizeKey()
+    if (!(await loginTest(port, key)))
+      throw new Error('已经授权了密钥，但还是登录不了本机：检查 SSH 服务是否允许密钥登录（PubkeyAuthentication）')
+  }
+  const device = await share(opts)
+  return { device, message: '好了：其他电脑同步后就能控制这台电脑' }
+}
+
 /** 不再让其他设备控制：从我的设备里移除（已经写进 authorized_keys 的密钥、SSH 服务不动） */
 export async function unshare(): Promise<LocalDevice> {
   const own = ownHost()
@@ -555,6 +583,8 @@ export async function refresh(): Promise<boolean> {
     // 先拉取同步目录里较新的配置：睡眠唤醒后直接写回，会用本机的旧配置盖掉别的电脑这段时间的修改
     const st = store.getSettings()
     if (st.syncDir && st.hasSyncPassword) await syncNow().catch(() => {})
+    // 其他电脑经 SSH 写进本机信箱的更新也先读进来
+    await syncLocal().catch(() => {})
     const own = ownHost()
     if (!own) {
       if ((store.getFull().removedDevices ?? []).includes(deviceId())) {

@@ -10,6 +10,7 @@ import { ForwardsPanel } from './ForwardsPanel'
 import { SnippetsPanel } from './SnippetsPanel'
 import { SessionsPanel } from './SessionsPanel'
 import { DiscoveryBar } from './DiscoveryBar'
+import { useMoonlightInstall } from './MoonlightInstall'
 import { hostFeatures, hostPort, hostStatus, statusText } from '../hostStatus'
 
 type Sub = 'overview' | 'sessions' | 'docker' | 'files' | 'forwards' | 'snippets'
@@ -25,8 +26,23 @@ const SUBS: [Sub, string, string][] = [
 
 export function HostView({ host }: { host: HostConfig }) {
   const { probes, discovery, openTerminal, editHost } = useApp()
-  const { toast } = useUi()
+  const { toast, confirm } = useUi()
+  const installer = useMoonlightInstall()
   const [sub, setSub] = useState<Sub>('overview')
+
+  // 远程桌面：没装 Moonlight 就先装上（问一句），没配对的话主进程会自动配对
+  const openDesktop = async (): Promise<void> => {
+    if (!(await api.moonlight.status()).found) {
+      const ok = await confirm('这台电脑还没有装 Moonlight（远程桌面的客户端）。现在自动下载安装？要下载几十 MB，不需要管理员权限。', {
+        title: '安装 Moonlight',
+        okText: '安装'
+      })
+      if (!ok || !(await installer.install())) return
+      if (!(await api.moonlight.status()).found) return
+    }
+    await api.moonlight.stream(host.id)
+    toast('正在启动 Moonlight…', 'ok')
+  }
   // 每个子页面第一次打开后保持挂载，切换回来不丢状态
   const [visited, setVisited] = useState<Set<Sub>>(new Set(['overview']))
   const p = probes[host.id]
@@ -80,8 +96,8 @@ export function HostView({ host }: { host: HostConfig }) {
             <Icon name="terminal" /> SSH 终端
           </button>
           {host.moonlight.enabled && (
-            <AsyncButton className="primary alt" onClick={() => api.moonlight.stream(host.id).then(() => toast('正在启动 Moonlight…', 'ok'))}>
-              <Icon name="monitor" /> 远程桌面
+            <AsyncButton className="primary alt" onClick={openDesktop}>
+              <Icon name="monitor" /> {installer.progress ?? '远程桌面'}
             </AsyncButton>
           )}
           <AsyncButton onClick={() => api.sys.openVSCode(host.id)} title="用 VS Code Remote-SSH 打开（需安装 Remote - SSH 扩展）">

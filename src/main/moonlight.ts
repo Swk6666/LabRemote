@@ -72,10 +72,7 @@ export async function status(): Promise<MoonlightStatus> {
   if (!cmd) {
     return {
       found: false,
-      hint:
-        process.platform === 'linux'
-          ? '未找到 Moonlight。可安装 AppImage / Flatpak (com.moonlight_stream.Moonlight)，或在设置里指定路径'
-          : '未找到 Moonlight，请先安装，或在设置里指定 Moonlight 程序路径'
+      hint: '这台电脑还没有装 Moonlight（远程桌面的客户端）：点「一键安装」自动下载安装，不需要管理员权限'
     }
   }
   return { found: true, command: cmd.join(' ') }
@@ -90,8 +87,34 @@ async function moonlightHost(hostId: string): Promise<string> {
 
 async function requireMoonlight(): Promise<string[]> {
   const cmd = await findMoonlight()
-  if (!cmd) throw new Error('未找到 Moonlight 客户端，请先安装或在设置中指定路径')
+  if (!cmd) throw new Error('这台电脑还没有装 Moonlight：在主机「概览」的远程桌面卡片里点「一键安装」')
   return cmd
+}
+
+/** 这次运行中确认过已配对的主机：之后直接串流，不用每次先检查 */
+const pairedHosts = new Set<string>()
+
+/**
+ * 串流前确认已经配对：没配对、又知道 Sunshine 网页账号时自动配对，点一下「远程桌面」就能用。
+ * 检查本身出错（例如那台电脑没开）时不拦着，让 Moonlight 自己报错
+ */
+async function ensurePaired(hostId: string): Promise<void> {
+  if (pairedHosts.has(hostId)) return
+  // 连不上时不要让用户等太久：超时就直接串流，让 Moonlight 自己报错
+  const r = await listApps(hostId, 12000).catch(() => null)
+  if (!r) return
+  if (r.paired) {
+    pairedHosts.add(hostId)
+    return
+  }
+  if (!/not been paired|not paired|unpaired/i.test(r.output)) return
+  const h = store.getHost(hostId)
+  if (!(h.sunshine.username && h.sunshine.password)) {
+    throw new Error('还没有和这台电脑配对：在主机「概览」的远程桌面卡片里点「配对这台电脑」（在那台电脑的「本机」里填上 Sunshine 网页账号，以后就能自动配对）')
+  }
+  const p = await pair(hostId)
+  if (!p.ok) throw new Error(`自动配对失败：${p.message}`)
+  pairedHosts.add(hostId)
 }
 
 function tail(lines: string[], text: string): void {
@@ -105,6 +128,7 @@ function tail(lines: string[], text: string): void {
 /** 开始串流（不阻塞，Moonlight 自己开窗口） */
 export async function stream(hostId: string, appOverride?: string): Promise<void> {
   const [cmd, ...prefix] = await requireMoonlight()
+  await ensurePaired(hostId)
   const h = store.getHost(hostId)
   const o = h.moonlight
   const args = [...prefix, 'stream', await moonlightHost(hostId), appOverride || o.app || 'Desktop']
@@ -127,6 +151,7 @@ export async function stream(hostId: string, appOverride?: string): Promise<void
   moonlightEvents.emit('state', { hostId, running: true })
   child.on('exit', (code) => {
     const quick = Date.now() - started < 8000
+    if (code !== 0 && quick) pairedHosts.delete(hostId)
     moonlightEvents.emit('state', {
       hostId,
       running: false,
@@ -139,9 +164,9 @@ export async function stream(hostId: string, appOverride?: string): Promise<void
 }
 
 /** 列出 Moonlight 能看到的应用（需要已配对） */
-export async function listApps(hostId: string): Promise<{ paired: boolean; apps: string[]; output: string }> {
+export async function listApps(hostId: string, timeoutMs = 30000): Promise<{ paired: boolean; apps: string[]; output: string }> {
   const [cmd, ...prefix] = await requireMoonlight()
-  const r = await run(cmd, [...prefix, 'list', await moonlightHost(hostId)], 30000)
+  const r = await run(cmd, [...prefix, 'list', await moonlightHost(hostId)], timeoutMs)
   const apps = r.out
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -169,7 +194,10 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
   const auto = !!(h.sunshine.username && h.sunshine.password)
   if (!auto) {
     // 让 Moonlight 继续等待，由用户手动输入 PIN
-    void exited.then((code) => moonlightEvents.emit('paired', { hostId, ok: code === 0 }))
+    void exited.then((code) => {
+      if (code === 0) pairedHosts.add(hostId)
+      moonlightEvents.emit('paired', { hostId, ok: code === 0 })
+    })
     return { ok: false, manualPin: pin, message: `请在 Sunshine 网页的 PIN 页面输入 ${pin}` }
   }
 
@@ -191,9 +219,15 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
   const timer = setTimeout(() => child.kill(), 20000)
   const code = await exited
   clearTimeout(timer)
-  if (code === 0) return { ok: true, message: '配对成功' }
+  if (code === 0) {
+    pairedHosts.add(hostId)
+    return { ok: true, message: '配对成功' }
+  }
   const log = lines.slice(-8).join('\n')
-  if (/already paired/i.test(log)) return { ok: true, message: '已经配对过了' }
+  if (/already paired/i.test(log)) {
+    pairedHosts.add(hostId)
+    return { ok: true, message: '已经配对过了' }
+  }
   return {
     ok: false,
     message: lastErr || (accepted ? `Sunshine 已接受 PIN，但 Moonlight 返回失败：\n${log}` : `配对失败：\n${log || '超时'}`)
