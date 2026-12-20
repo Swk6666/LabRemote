@@ -2,6 +2,7 @@
 import type { WebContents } from 'electron'
 import { TMUX_EXIT_DETACHED, TMUX_EXIT_GONE, type TermOpenOptions, type TermOpenResult, type TmuxSession } from '../shared/types'
 import { execScript, openTerminal, q } from './ssh'
+import { store } from './store'
 
 /** LabRemote 自动创建的会话名前缀 */
 export const PREFIX = 'lr-'
@@ -26,6 +27,7 @@ const b64 = (s: string): string => Buffer.from(s, 'utf8').toString('base64')
 const decoded = (s: string): string => `"$(printf %s ${b64(s)} | base64 -d)"`
 
 export async function listSessions(hostId: string): Promise<{ available: boolean; sessions: TmuxSession[] }> {
+  if (store.getHost(hostId).os === 'windows') return { available: false, sessions: [] }
   const fmt = ['session_name', 'session_created', 'session_activity', 'session_attached', 'session_windows', 'pane_current_command', 'pane_current_path']
     .map((f) => `#{${f}}`)
     .join(SEP)
@@ -95,6 +97,8 @@ export function attachCommand(name: string, opts: { cwd?: string; input?: string
  * 带会话名（重连、从会话列表连接）时只连接已有会话，不再额外查询（共享连接此时可能也还没恢复）。
  */
 export async function openSmartTerminal(sender: WebContents, opts: TermOpenOptions): Promise<TermOpenResult> {
+  // Windows 没有 tmux：直接打开普通终端（PowerShell / cmd），也不能用 sh 语法切换目录
+  if (store.getHost(opts.hostId).os === 'windows') return { id: await openTerminal(sender, { ...opts, persistent: false, cwd: undefined }) }
   if (!opts.persistent || opts.command) return { id: await openTerminal(sender, opts) }
 
   if (opts.session) {

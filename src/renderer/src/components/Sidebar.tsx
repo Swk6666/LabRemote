@@ -1,8 +1,9 @@
 import { useApp } from '../context'
 import { AppIcon, Icon, Tile } from './ui'
 import { formatTime } from '../api'
-import { hostStatus } from '../hostStatus'
+import { hostStatus, visibleHosts } from '../hostStatus'
 import { isActive, summary } from './Transfers'
+import { OS_LABEL } from '../../../shared/types'
 
 /** 侧边栏主机图标的颜色：按 id 固定一种，多台主机时容易区分 */
 const AVATAR_COLORS = ['blue', 'indigo', 'teal', 'purple', 'orange', 'pink', 'green']
@@ -15,6 +16,7 @@ function avatarColor(id: string): string {
 export function Sidebar() {
   const { config, probes, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers } = useApp()
   const activeCount = transfers.filter(isActive).length
+  const shared = !!settings.shareDevice && config.hosts.some((h) => h.deviceId && h.deviceId === settings.deviceId)
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -23,7 +25,7 @@ export function Sidebar() {
       </div>
       <div className="side-section">主机</div>
       <div className="host-list">
-        {config.hosts.map((h) => {
+        {visibleHosts(config.hosts, settings.deviceId).map((h) => {
           const p = probes[h.id]
           const st = hostStatus(h, p)
           const scanning = discovery[h.id]?.status === 'scanning'
@@ -57,6 +59,7 @@ export function Sidebar() {
                     <>
                       {h.username ? `${h.username}@` : ''}
                       {h.host || '未设置地址'}
+                      {h.os && h.os !== 'linux' ? ` · ${OS_LABEL[h.os]}` : ''}
                     </>
                   )}
                 </div>
@@ -89,6 +92,13 @@ export function Sidebar() {
             {activeCount > 0 && <span className="side-badge">{activeCount}</span>}
           </button>
         )}
+        <button className="btn ghost side-btn" onClick={() => openSettings('device')}>
+          <Icon name="monitor" />
+          <span className="side-btn-text">
+            本机
+            <small>{shared ? '其他设备可以控制' : '未开启被控制'}</small>
+          </span>
+        </button>
         <button className="btn ghost side-btn" onClick={() => openSettings('sync')} title={settings.lastSyncMessage}>
           <Icon name="sync" />
           <span className="side-btn-text">

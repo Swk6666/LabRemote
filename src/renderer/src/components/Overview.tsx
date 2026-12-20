@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { HostConfig, MoonlightStatus, SystemStats } from '../../../shared/types'
+import { OS_LABEL, type HostConfig, type MoonlightStatus, type SystemStats } from '../../../shared/types'
 import type { MoonlightState } from '../../../shared/api'
 import { api, errMsg, formatBytes, formatDuration } from '../api'
 import { useApp } from '../context'
 import { AsyncButton, Bar, Icon, Ring, Spinner, Tile, useUi } from './ui'
 import { useDiscoveryActions } from './DiscoveryBar'
-import { hostPort, hostStatus, ROUTE_COLOR, ROUTE_ICON } from '../hostStatus'
+import { hostPort, hostStatus, ROUTE_COLOR, ROUTE_ICON, hostFeatures } from '../hostStatus'
 
 function usePolling(fn: () => Promise<void>, ms: number, enabled: boolean): void {
   const fnRef = useRef(fn)
@@ -32,6 +32,7 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const st = hostStatus(host, probes[host.id])
+  const feats = hostFeatures(host)
   // 还没检测完的经跳板机主机先当作在线，免得一打开就显示离线
   const online = st.online || (!st.probed && !!host.jumpHostId)
   // IP 上现在是别的机器、又没有别的线路：不再反复去连它（顶部横幅会说明情况）
@@ -49,7 +50,7 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
     }
   }, [host.id])
 
-  usePolling(load, 4000, visible && online && !mismatch)
+  usePolling(load, 4000, visible && online && !mismatch && feats.stats)
 
   // 地址变了（找到了新 IP）：立即重新读取，不保留旧地址的报错
   const addrRef = useRef(host.host)
@@ -84,7 +85,18 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
           </div>
         </div>
       )}
-      {loading && online && !stats && (
+      {!feats.stats && online && !mismatch && (
+        <div className="card">
+          <div className="card-title">
+            <Tile icon="monitor" color="indigo" /> {host.os ? OS_LABEL[host.os] : ''} 电脑
+          </div>
+          <div className="muted small">
+            远程桌面、终端、文件、端口转发、VS Code 都可以用。CPU / 内存 / GPU 占用暂时只支持 Linux
+            {host.os === 'windows' ? '；Windows 终端是 PowerShell，没有 tmux 持久会话' : ''}
+          </div>
+        </div>
+      )}
+      {loading && online && !stats && feats.stats && (
         <div className="card">
           <Spinner /> 正在连接 {st.route && st.route.kind !== 'jump' ? hostPort(st.route.address, st.route.port) : host.host}…
         </div>
@@ -131,13 +143,14 @@ function RoutesCard({ host }: { host: HostConfig }) {
   const hasAlt = routes.some((r) => r.kind !== 'lan' && r.kind !== 'jump')
   const active = st.route
   const slowRelay = active?.kind === 'tailscale' && (active.latency ?? 0) > 120
+  const feats = hostFeatures(host)
   return (
     <div className="card routes-card">
       <div className="card-title">
         <Tile icon="route" color="teal" /> 连接线路
         <span className="muted small routes-mode">自动选择：能直连就直连，连不上自动换下一条</span>
         <span className="flex1" />
-        {st.online && (
+        {st.online && !host.deviceId && feats.stats && (
           <AsyncButton
             className="small"
             title="经当前线路连上服务器，读取它的公网 IPv6 / Tailscale / ZeroTier 地址，记为备用线路（会同步到其他电脑）"
@@ -183,7 +196,16 @@ function RoutesCard({ host }: { host: HostConfig }) {
           <Icon name="info" size={14} /> 现在只能经跳板机连接，远程桌面（Moonlight）用不了：它需要直接访问服务器
         </div>
       )}
-      {!hasAlt && (
+      {!hasAlt && host.deviceId && (
+        <div className="route-hint">
+          <Icon name="info" size={14} />
+          <span>
+            这台电脑只有校园网地址。从别处连不进去时（宿舍网、无线网常常不让别的电脑主动连进来），两台电脑都装 Tailscale 并登录同一个账号，
+            它会自动把 Tailscale 地址同步过来，连不上时自动切换
+          </span>
+        </div>
+      )}
+      {!hasAlt && !host.deviceId && (
         <div className="route-hint">
           <Icon name="info" size={14} />
           <span>
@@ -529,9 +551,11 @@ function MoonlightCard({ host }: { host: HostConfig }) {
         <AsyncButton onClick={pair} disabled={ml?.found === false} title="新电脑第一次使用时需要配对一次；填写了 Sunshine 账号可全自动完成">
           <Icon name="key" /> 配对这台电脑
         </AsyncButton>
-        <AsyncButton onClick={restart}>
-          <Icon name="refresh" /> 重启 Sunshine
-        </AsyncButton>
+        {(host.os !== 'macos' || !!host.sunshine.restartCmd) && (
+          <AsyncButton onClick={restart}>
+            <Icon name="refresh" /> 重启 Sunshine
+          </AsyncButton>
+        )}
         <AsyncButton onClick={() => api.forward.openSunshineWeb(host.id)} title="通过 SSH 隧道打开服务器上的 Sunshine 管理页">
           <Icon name="link" /> Sunshine 管理页
         </AsyncButton>

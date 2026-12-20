@@ -10,7 +10,7 @@ import { ForwardsPanel } from './ForwardsPanel'
 import { SnippetsPanel } from './SnippetsPanel'
 import { SessionsPanel } from './SessionsPanel'
 import { DiscoveryBar } from './DiscoveryBar'
-import { hostPort, hostStatus, statusText } from '../hostStatus'
+import { hostFeatures, hostPort, hostStatus, statusText } from '../hostStatus'
 
 type Sub = 'overview' | 'sessions' | 'docker' | 'files' | 'forwards' | 'snippets'
 
@@ -34,6 +34,9 @@ export function HostView({ host }: { host: HostConfig }) {
   const { online, mismatch } = st
   const via = st.online && st.route && st.route.kind !== 'lan' && st.route.kind !== 'jump' ? st.route : null
   const scanning = discovery[host.id]?.status === 'scanning'
+  const feats = hostFeatures(host)
+  // Windows 没有 tmux；容器只在 Linux 上显示
+  const subs = SUBS.filter(([k]) => (k !== 'sessions' || feats.tmux) && (k !== 'docker' || feats.docker))
 
   const go = (s: Sub): void => {
     setSub(s)
@@ -72,7 +75,7 @@ export function HostView({ host }: { host: HostConfig }) {
           <button
             className="btn primary"
             onClick={() => openTerminal({ hostId: host.id })}
-            title={host.tmux === false ? '打开普通终端' : '打开 tmux 持久终端：断网或关闭标签后程序继续运行'}
+            title={host.tmux === false || !feats.tmux ? '打开普通终端' : '打开 tmux 持久终端：断网或关闭标签后程序继续运行'}
           >
             <Icon name="terminal" /> SSH 终端
           </button>
@@ -100,7 +103,7 @@ export function HostView({ host }: { host: HostConfig }) {
       <DiscoveryBar host={host} />
       <div className="subnav">
         <div className="subnav-track">
-          {SUBS.map(([k, label, icon]) => (
+          {subs.map(([k, label, icon]) => (
             <button key={k} className={`subnav-btn ${sub === k ? 'active' : ''}`} onClick={() => go(k)}>
               <Icon name={icon} size={14} /> {label}
             </button>

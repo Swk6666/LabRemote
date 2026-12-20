@@ -23,6 +23,11 @@ export interface FullConfig {
   hosts: HostConfig[]
   keys: SshKeyFull[]
   globalSnippets: Snippet[]
+  /**
+   * 被用户从「我的设备」里删掉的设备 ID。那台电脑看到这里有自己，才知道是真的被移除了；
+   * 没有的话说明只是同步时被别的电脑的旧配置覆盖了，它会把自己重新加回来
+   */
+  removedDevices?: string[]
 }
 
 interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword'> {
@@ -169,7 +174,19 @@ class Store extends EventEmitter {
     return maskHost(host)
   }
 
+  /** 原样写入一台主机（「本机」加入我的设备时用：指纹、线路都由本机提供，不走界面保存的规则） */
+  putHost(host: HostConfig): void {
+    if (host.deviceId && this.config.removedDevices?.includes(host.deviceId))
+      this.config.removedDevices = this.config.removedDevices.filter((d) => d !== host.deviceId)
+    const idx = this.config.hosts.findIndex((h) => h.id === host.id)
+    if (idx >= 0) this.config.hosts[idx] = host
+    else this.config.hosts.push(host)
+    this.commit()
+  }
+
   deleteHost(id: string): void {
+    const gone = this.config.hosts.find((h) => h.id === id)
+    if (gone?.deviceId) this.config.removedDevices = [...new Set([gone.deviceId, ...(this.config.removedDevices ?? [])])].slice(0, 50)
     this.config.hosts = this.config.hosts.filter((h) => h.id !== id)
     for (const h of this.config.hosts) {
       if (h.jumpHostId === id) delete h.jumpHostId

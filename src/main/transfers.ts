@@ -829,8 +829,11 @@ async function sha256Local(p: string): Promise<string> {
 async function verify(j: Job, it: FileItem, target: string): Promise<boolean | null> {
   const remotePath = j.direction === 'up' ? target : it.src
   const localPath = j.direction === 'up' ? it.src : target
+  const os = store.getHost(j.hostId).os
+  if (os === 'windows') return null
+  const cmd = os === 'macos' ? `shasum -a 256 -- ${q(remotePath)}` : `sha256sum -- ${q(remotePath)}`
   const [r, local] = await Promise.all([
-    exec(j.hostId, `sha256sum -- ${q(remotePath)}`, { timeoutMs: 30 * 60_000 }),
+    exec(j.hostId, cmd, { timeoutMs: 30 * 60_000 }),
     sha256Local(localPath)
   ])
   const remote = /^([0-9a-f]{64})\b/.exec(r.stdout.trim())?.[1]

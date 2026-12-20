@@ -2,6 +2,11 @@
 
 export type AuthType = 'key' | 'password'
 
+/** 主机的操作系统：决定哪些功能可用（tmux、容器、资源占用只支持 Linux） */
+export type HostOS = 'linux' | 'macos' | 'windows'
+
+export const OS_LABEL: Record<HostOS, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
+
 export interface PortForward {
   id: string
   name: string
@@ -87,6 +92,13 @@ export interface HostConfig {
   forwards: PortForward[]
   snippets: Snippet[]
   notes?: string
+  /** 操作系统；不填表示还没检测（按 Linux 处理，第一次连上时自动检测） */
+  os?: HostOS
+  /**
+   * 这台主机是某台电脑在 LabRemote「本机」里自己加入的：值是那台电脑上 LabRemote 的设备 ID。
+   * 它的地址、主机指纹由那台电脑自己维护（IP 变了会自动更新），其他电脑不需要再记录线路
+   */
+  deviceId?: string
 }
 
 export interface SshKeyInfo {
@@ -119,6 +131,40 @@ export interface LocalSettings {
   sshAliasPrefix: string
   /** 浅色 / 深色；不设置就跟随系统。只保存在本机 */
   appearance?: Appearance
+  /** 这台电脑上 LabRemote 的设备 ID（第一次启动时生成，不同步） */
+  deviceId?: string
+  /** 打开了「让我的其他设备控制这台电脑」 */
+  shareDevice?: boolean
+  /** Windows 管理员账户：已经用管理员权限授权过的密钥（普通权限读不了那个文件，只能记下来） */
+  deviceKeyAuthorized?: string
+}
+
+/** 本机作为被控电脑的状态（设置 →「本机」） */
+export interface LocalDevice {
+  deviceId: string
+  os: HostOS
+  hostname: string
+  username: string
+  /** 已加入「我的设备」时对应的主机 */
+  hostId?: string
+  shared: boolean
+  ssh: {
+    running: boolean
+    port: number
+    fingerprint?: string
+    /** 同步配置里的密钥已经写进本机的 authorized_keys */
+    keyAuthorized: boolean
+    authorizedKeysPath: string
+    /** Windows 管理员账户的公钥要写到 ProgramData 里，需要管理员权限 */
+    needsAdmin: boolean
+  }
+  sunshine: { running: boolean; installed: boolean; webPort: number; hasAccount: boolean }
+  moonlight: boolean
+  /** 本机现在的地址：主地址 + 自动记录的线路 */
+  primary?: string
+  addresses: { kind: RouteKind; address: string; iface: string }[]
+  /** 用来登录这台电脑的密钥（同步配置里的） */
+  keyName?: string
 }
 
 export type Appearance = 'system' | 'light' | 'dark'

@@ -53,6 +53,8 @@ const num = (s: string | undefined): number => {
 }
 
 export async function getStats(hostId: string): Promise<SystemStats> {
+  const os = store.getHost(hostId).os
+  if (os && os !== 'linux') throw new Error('资源占用暂时只支持 Linux 主机')
   const host = store.getHost(hostId)
   const r = await execScript(hostId, script(host.dockerCmd || 'docker'), { timeoutMs: 20000 })
   const s = sections(r.stdout)

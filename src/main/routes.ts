@@ -264,7 +264,7 @@ export function streamAddress(hostId: string): string {
 }
 
 // ---------- 自动记录服务器的地址 ----------
-const LEARN_SCRIPT = `ip -o -4 addr show scope global 2>/dev/null
+export const LEARN_SCRIPT = `ip -o -4 addr show scope global 2>/dev/null
 echo __LR_V6__
 ip -o -6 addr show scope global 2>/dev/null
 echo __LR_TS__
@@ -298,10 +298,14 @@ export function parseLearn(out: string): LearnInfo {
   return { v4: parse(v4Part), v6: parse(v6Part), tailscale: ts }
 }
 
-/** docker、网桥、虚拟机、各种隧道网卡上的地址都不是「这台机器在校园网里的地址」 */
-const VIRTUAL_IFACE = /^(lo|docker|br-|veth|virbr|vmnet|vboxnet|cni|flannel|cali|kube|tun|tap|wg|tailscale|zt|easytier|et_|utun|lxc|lxd|lxcbr|podman|incus)/i
+/**
+ * docker、网桥、虚拟机、各种隧道 / 代理网卡上的地址都不是「这台机器在校园网里的地址」。
+ * 后半部分是 Windows（vEthernet、VMware…、代理软件的 Meta / Clash / Wintun）和 macOS（awdl、bridge、feth…）的网卡名
+ */
+export const VIRTUAL_IFACE =
+  /^(lo|docker|br-|veth|virbr|vmnet|vboxnet|cni|flannel|cali|kube|tun|tap|wg|tailscale|zt|easytier|et_|utun|lxc|lxd|lxcbr|podman|incus|vethernet|vmware|virtualbox|bluetooth|蓝牙|meta|clash|mihomo|sing|wintun|npcap|loopback|isatap|teredo|local area connection\*|本地连接\*|awdl|llw|anpi|ap\d|bridge|gif|stf|feth|zerotier)/i
 
-const inCgnat = (ip: string): boolean => {
+export const inCgnat = (ip: string): boolean => {
   const n = ipToInt(ip)
   return n !== null && n >= ipToInt('100.64.0.0')! && n <= ipToInt('100.127.255.255')!
 }
@@ -365,14 +369,23 @@ function scheduleLearn(hostId: string, degraded: boolean): void {
     return
   }
   if (h.autoRoutes === false && !degraded) return
+  if (!learnable(h)) return
   if (learning.has(hostId)) return
   if (Date.now() - (lastLearn.get(hostId) ?? 0) < (degraded ? LEARN_INTERVAL_DEGRADED : LEARN_INTERVAL)) return
   lastLearn.set(hostId, Date.now())
   setTimeout(() => void learn(hostId).catch(() => {}), 1000)
 }
 
+/**
+ * 读取地址的脚本只适用于 Linux（ip 命令）。自己加入「我的设备」的电脑由它自己更新地址，也不需要读
+ */
+function learnable(h: HostConfig): boolean {
+  return !h.deviceId && (!h.os || h.os === 'linux')
+}
+
 /** 读取服务器的网卡地址：更新自动线路；主地址不通时顺便找回新 IP */
 export async function learn(hostId: string): Promise<LearnInfo | null> {
+  if (!learnable(store.getHost(hostId))) return null
   if (learning.has(hostId)) return null
   learning.add(hostId)
   try {
@@ -396,6 +409,9 @@ export async function learn(hostId: string): Promise<LearnInfo | null> {
 
 /** 界面上点「读取服务器地址」：立即读一次，返回说明文字 */
 export async function learnNow(hostId: string): Promise<string> {
+  const h0 = store.getHost(hostId)
+  if (h0.deviceId) return '这台电脑是在它自己的 LabRemote 里加入的，地址由它自己更新（开着 LabRemote 时每分钟检查一次）'
+  if (h0.os && h0.os !== 'linux') return '只能读取 Linux 服务器的地址。在这台电脑上打开 LabRemote →「设置 → 本机」加入我的设备，地址会自动更新'
   lastLearn.set(hostId, Date.now())
   const info = await learn(hostId)
   if (!info) throw new Error('没有读到服务器的网卡地址（服务器上需要有 ip 命令）')

@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events'
 import type { MoonlightStatus } from '../shared/types'
 import { store } from './store'
 import { submitPin } from './sunshine'
-import { execScript } from './ssh'
+import { exec, execScript } from './ssh'
 import { ensureFresh, streamAddress } from './routes'
 
 export const moonlightEvents = new EventEmitter()
@@ -202,6 +202,13 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
 
 export async function restartSunshine(hostId: string): Promise<string> {
   const h = store.getHost(hostId)
+  if (h.os === 'windows') {
+    const cmd = h.sunshine.restartCmd?.trim() || 'Restart-Service -Name SunshineService'
+    const r = await exec(hostId, `powershell -NoProfile -Command "${cmd.replace(/"/g, '\\"')}"`, { timeoutMs: 30000 })
+    if (r.code !== 0) throw new Error(`重启失败：${(r.stderr || r.stdout).trim() || '需要管理员账户'}`)
+    return '已重启 Sunshine'
+  }
+  if (h.os === 'macos' && !h.sunshine.restartCmd?.trim()) throw new Error('macOS 上请在那台电脑上重启 Sunshine')
   const cmd = h.sunshine.restartCmd?.trim() || 'systemctl --user restart sunshine'
   const r = await execScript(hostId, `${cmd}\necho "exit=$?"\n`, { timeoutMs: 20000 })
   if (!/exit=0/.test(r.stdout)) throw new Error(`重启失败：${(r.stderr || r.stdout).trim()}`)

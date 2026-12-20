@@ -101,7 +101,7 @@ export async function connect(hostId: string, overrides: ConnectOverrides = {}):
     const last = i === targets.length - 1
     try {
       const c = await connectTo(hostId, t, overrides, last ? 15000 : 8000)
-      sshEvents.emit('connected', hostId, t)
+      sshEvents.emit('connected', hostId, t, c)
       return c
     } catch (e) {
       lastErr = e

@@ -113,6 +113,16 @@ const api: Api = {
     onUpdate: on('transfer:update'),
     onRemoved: on('transfer:removed')
   },
+  device: {
+    info: call('device:info'),
+    share: call('device:share'),
+    unshare: call('device:unshare'),
+    authorizeKey: call('device:authorizeKey'),
+    enableSsh: call('device:enableSsh'),
+    verifySunshine: call('device:verifySunshine'),
+    openSunshineWeb: call('device:openSunshineWeb'),
+    sunshineDownload: call('device:sunshineDownload')
+  },
   forward: {
     list: call('forward:list'),
     start: call('forward:start'),

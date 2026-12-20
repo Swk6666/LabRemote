@@ -4,11 +4,13 @@ import { api, errMsg, formatTime } from '../api'
 import { useApp } from '../context'
 import { AppIcon, AsyncButton, Field, Icon, Modal, Tile, useUi } from './ui'
 import { ExportPanel, ImportPanel, SyncDirSetup } from './SyncPanels'
+import { DeviceTab } from './ThisDevice'
 
-type Tab = 'sync' | 'keys' | 'moonlight' | 'integration' | 'appearance' | 'terminal' | 'about'
+type Tab = 'device' | 'sync' | 'keys' | 'moonlight' | 'integration' | 'appearance' | 'terminal' | 'about'
 
 /** [页面, 名称, 图标, 图标底色] */
 const TABS: [Tab, string, string, string][] = [
+  ['device', '本机', 'monitor', 'indigo'],
   ['sync', '同步与迁移', 'sync', 'green'],
   ['keys', 'SSH 密钥', 'key', 'orange'],
   ['moonlight', 'Moonlight', 'monitor', 'indigo'],
@@ -32,6 +34,7 @@ export function SettingsModal({ initialTab, onClose }: { initialTab?: string; on
           ))}
         </div>
         <div className="settings-body">
+          {tab === 'device' && <DeviceTab goTab={(t) => setTab(t as Tab)} />}
           {tab === 'sync' && <SyncTab />}
           {tab === 'keys' && <KeysTab />}
           {tab === 'moonlight' && <MoonlightTab />}

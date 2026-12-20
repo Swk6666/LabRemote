@@ -8,6 +8,7 @@ import type {
   ExecResult,
   HostConfig,
   ImageInfo,
+  LocalDevice,
   LocalSettings,
   MoonlightStatus,
   ProbeResult,
@@ -142,6 +143,20 @@ export interface Api {
     reveal(id: string): Promise<void>
     onUpdate(cb: (job: TransferJob) => void): Unsubscribe
     onRemoved(cb: (id: string) => void): Unsubscribe
+  }
+  /** 本机：让我的其他设备控制这台电脑 */
+  device: {
+    info(): Promise<LocalDevice>
+    /** 加入（或更新）我的设备；Sunshine 账号用于其他电脑一键配对 */
+    share(opts: { name?: string; sunshineUser?: string; sunshinePassword?: string }): Promise<LocalDevice>
+    unshare(): Promise<LocalDevice>
+    /** 把同步配置里的密钥写进本机的 authorized_keys */
+    authorizeKey(): Promise<LocalDevice>
+    /** 开启本机的 SSH 服务（会弹出系统的管理员授权），返回说明 */
+    enableSsh(): Promise<string>
+    verifySunshine(user: string, password: string): Promise<boolean>
+    openSunshineWeb(): Promise<void>
+    sunshineDownload(): Promise<void>
   }
   forward: {
     list(): Promise<ActiveForward[]>

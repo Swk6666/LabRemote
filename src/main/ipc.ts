@@ -17,6 +17,7 @@ import * as sync from './sync'
 import * as integ from './integrations'
 import * as tmux from './tmux'
 import * as discovery from './discovery'
+import * as device from './device'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Handler = (e: IpcMainInvokeEvent, ...args: any[]) => unknown
@@ -255,6 +256,16 @@ export function registerIpc(): void {
   handle('net:wake', (_e, hostId: string) => netTools.wake(hostId))
   handle('net:learnRoutes', (_e, hostId: string) => routes.learnNow(hostId))
 
+  // ---- 本机（让我的其他设备控制这台电脑） ----
+  handle('device:info', () => device.info())
+  handle('device:share', (_e, opts: device.ShareOptions) => device.share(opts ?? {}))
+  handle('device:unshare', () => device.unshare())
+  handle('device:authorizeKey', () => device.authorizeKey())
+  handle('device:enableSsh', () => device.enableSsh())
+  handle('device:verifySunshine', (_e, user: string, password: string) => device.verifySunshine(user, password))
+  handle('device:openSunshineWeb', () => device.openSunshineWeb())
+  handle('device:sunshineDownload', () => shell.openExternal(device.sunshineDownloadUrl()))
+
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {
     if (!/^(https?|vscode):\/\//.test(url)) throw new Error('不允许打开该链接')
@@ -280,6 +291,7 @@ export function registerIpc(): void {
   discovery.discoveryEvents.on('state', (s) => broadcast('discovery:state', s))
   discovery.initDiscovery()
   routes.initRoutes()
+  device.initDevice()
   routes.routeEvents.on('changed', (hostId: string) => broadcast('net:routeChanged', hostId))
   // 已经写入过 ~/.ssh/config 的话，主机地址等变化（包括从其他电脑同步过来的）自动更新那个区块，ssh lab 一直可用
   let sshCfgTimer: ReturnType<typeof setTimeout> | null = null

@@ -3,6 +3,7 @@ import type { Client, SFTPWrapper, Stats } from 'ssh2'
 import { posix } from 'node:path'
 import type { SftpEntry } from '../shared/types'
 import { getShared, exec, q } from './ssh'
+import { store } from './store'
 import * as transfers from './transfers'
 const sftpCache = new WeakMap<Client, Promise<SFTPWrapper>>()
 
@@ -70,8 +71,25 @@ export async function remove(hostId: string, paths: string[]): Promise<void> {
   for (const p of paths) {
     if (!p || p === '/' || p === '~' || !p.startsWith('/')) throw new Error(`拒绝删除：${p}`)
   }
+  if (store.getHost(hostId).os === 'windows') {
+    const s = await sftp(hostId)
+    for (const p of paths) await removeTree(s, p)
+    return
+  }
   const r = await exec(hostId, `rm -rf -- ${paths.map(q).join(' ')}`, { timeoutMs: 120000 })
   if (r.code !== 0) throw new Error(r.stderr || '删除失败')
+}
+
+/** 用 SFTP 递归删除（Windows 主机用；符号链接只删链接本身） */
+async function removeTree(s: SFTPWrapper, path: string): Promise<void> {
+  const st = await cb<Stats>((d) => s.lstat(path, d))
+  if (((st.mode ?? 0) & 0o170000) === 0o040000) {
+    const list = await cb<{ filename: string }[]>((d) => s.readdir(path, d as never))
+    for (const e of list) if (e.filename !== '.' && e.filename !== '..') await removeTree(s, posix.join(path, e.filename))
+    await cb<void>((d) => s.rmdir(path, d))
+  } else {
+    await cb<void>((d) => s.unlink(path, d))
+  }
 }
 
 /** 上传本地文件或文件夹到远程目录（经传输队列，等传完；界面用 transfers.enqueueUpload 不等待） */

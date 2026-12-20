@@ -10,6 +10,7 @@ import { TerminalView } from './components/TerminalView'
 import { Welcome } from './components/Welcome'
 import { TransfersModal } from './components/Transfers'
 import { Icon, useUi } from './components/ui'
+import { visibleHosts } from './hostStatus'
 
 interface TermTab extends OpenTermOptions {
   key: string
@@ -81,12 +82,15 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     return () => offs.forEach((f) => f())
   }, [toast])
 
+  // 本机自己加入「我的设备」后也在配置里，但不需要（也不能）在这台电脑上控制自己
+  const hosts = useMemo(() => visibleHosts(config.hosts, settings.deviceId), [config.hosts, settings.deviceId])
+
   // 选中的主机被删除时，自动换一台
   useEffect(() => {
-    if (!selectedHostId || !config.hosts.some((h) => h.id === selectedHostId)) setSelectedHostId(config.hosts[0]?.id ?? null)
-  }, [config.hosts, selectedHostId])
+    if (!selectedHostId || !hosts.some((h) => h.id === selectedHostId)) setSelectedHostId(hosts[0]?.id ?? null)
+  }, [hosts, selectedHostId])
 
-  const hostIds = useMemo(() => config.hosts.map((h) => h.id).join(','), [config.hosts])
+  const hostIds = useMemo(() => hosts.map((h) => h.id).join(','), [hosts])
   const refreshProbes = useCallback(() => {
     const ids = hostIds ? hostIds.split(',') : []
     if (!ids.length) return
@@ -217,7 +221,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     refreshProbes
   }
 
-  const selected = config.hosts.find((h) => h.id === selectedHostId) ?? null
+  const selected = hosts.find((h) => h.id === selectedHostId) ?? null
 
   return (
     <AppCtx.Provider value={state}>
