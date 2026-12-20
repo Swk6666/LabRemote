@@ -1,7 +1,7 @@
 {
   "name": "lab-remote",
   "productName": "LabRemote",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "实验室远程助手：SSH 终端 / Moonlight 远程桌面 / Docker 容器管理 / 配置同步",
   "homepage": "https://github.com/Swk6666/LabRemote",
   "desktopName": "lab-remote.desktop",
