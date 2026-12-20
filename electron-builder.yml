@@ -30,8 +30,18 @@ nsis:
   allowToChangeInstallationDirectory: true
 linux:
   category: Network
-  # 让窗口的 WM_CLASS 和 .desktop 文件对应上，Ubuntu 程序坞才会显示应用图标
+  # 各种尺寸的图标（build/linux-icons，从 build/icon.svg 生成）。只给一张 1024 的图标时只会装到 hicolor/1024x1024，
+  # 而 Ubuntu 的图标主题最大只登记到 512x512，找不到图标就显示成齿轮。改了图标后重新生成：
+  #   for n in 16 24 32 48 64 128 256 512; do rsvg-convert -w $n -h $n build/icon.svg -o build/linux-icons/${n}x${n}.png; done
+  # 目录不能叫 build/icons：Mac / Windows 没指定图标时会优先用 build/icons 里最大的那张（512），而不是 1024 的 build/icon.png
+  icon: build/linux-icons
+  # .desktop 文件名跟着 package.json 的 desktopName（lab-remote）：Wayland 上窗口按这个名字（app_id）和它对应
   syncDesktopName: true
+  desktop:
+    entry:
+      # X11 上 Electron 窗口的 WM_CLASS 用的是 productName（LabRemote），不是 desktopName：
+      # 写成 LabRemote 程序坞才认得出正在运行的窗口（不写的话 electron-builder 会填 lab-remote，对不上）
+      StartupWMClass: LabRemote
   target:
     - AppImage
     - deb

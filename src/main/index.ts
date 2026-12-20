@@ -1,5 +1,6 @@
 import { app, BrowserWindow, Menu, nativeTheme, powerMonitor, shell, type MenuItemConstructorOptions } from 'electron'
 import { join } from 'node:path'
+import appIcon from '../../build/linux-icons/256x256.png?asset'
 import { store } from './store'
 import { registerIpc } from './ipc'
 import { dropAllConns as dropTransferConns, flush as flushTransfers } from './transfers'
@@ -33,6 +34,8 @@ function createWindow(): void {
     backgroundColor: windowBackground(),
     // macOS：隐藏标题栏，红绿灯按钮放进悬浮侧边栏的左上角
     ...(mac ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 22, y: 22 } } : {}),
+    // Linux：窗口自己带上图标（直接运行 AppImage、没有 .desktop 文件对应时，程序坞和 Alt+Tab 也有图标）
+    ...(process.platform === 'linux' ? { icon: appIcon } : {}),
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
