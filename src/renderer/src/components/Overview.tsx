@@ -529,8 +529,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
           disabled={ml?.found === false}
           onClick={async () => {
             setLastError(null)
-            await api.moonlight.stream(host.id, app)
-            toast('正在启动 Moonlight…', 'ok')
+            toast(await api.moonlight.stream(host.id, app), 'ok')
           }}
         >
           <Icon name="play" /> 开始串流

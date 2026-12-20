@@ -1,5 +1,5 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron'
-import type { HostConfig, LocalSettings, Snippet, TermOpenOptions, ComposeProject } from '../shared/types'
+import type { HostConfig, LocalSettings, Snippet, StreamPatch, TermOpenOptions, ComposeProject } from '../shared/types'
 import type { ComposeAction, ContainerAction } from '../shared/api'
 import { store } from './store'
 import * as ssh from './ssh'
@@ -20,6 +20,7 @@ import * as integ from './integrations'
 import * as tmux from './tmux'
 import * as discovery from './discovery'
 import * as device from './device'
+import * as overlay from './overlay'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Handler = (e: IpcMainInvokeEvent, ...args: any[]) => unknown
@@ -36,7 +37,8 @@ function handle(channel: string, fn: Handler): void {
 }
 
 export function broadcast(channel: string, ...args: unknown[]): void {
-  for (const w of BrowserWindow.getAllWindows()) if (!w.webContents.isDestroyed()) w.webContents.send(channel, ...args)
+  // 悬浮球窗口只要自己的状态，不用收终端输出这些
+  for (const w of BrowserWindow.getAllWindows()) if (!w.webContents.isDestroyed() && !overlay.isOverlay(w)) w.webContents.send(channel, ...args)
 }
 
 function win(e: IpcMainInvokeEvent): BrowserWindow | undefined {
@@ -50,6 +52,17 @@ async function openDialog(e: IpcMainInvokeEvent, opts: OpenDialogOptions): Promi
 }
 
 const autoStarted = new Set<string>()
+
+const DISPLAY_MODES = new Set(['', 'borderless', 'fullscreen', 'windowed'])
+
+/** 悬浮球只能改这三项，值也要像样 */
+function pickStreamPatch(p: StreamPatch): StreamPatch {
+  const out: StreamPatch = {}
+  if (typeof p?.resolution === 'string' && /^(\d{3,5}x\d{3,5})?$/.test(p.resolution)) out.resolution = p.resolution
+  if (typeof p?.fps === 'number' && Number.isInteger(p.fps) && p.fps >= 0 && p.fps <= 240) out.fps = p.fps
+  if (typeof p?.displayMode === 'string' && DISPLAY_MODES.has(p.displayMode)) out.displayMode = p.displayMode
+  return out
+}
 
 let transfersReady: Promise<void> = Promise.resolve()
 
@@ -249,6 +262,15 @@ export function registerIpc(): void {
   handle('moonlight:sunshineApps', (_e, hostId: string) => sunshine.listSunshineApps(hostId))
   handle('moonlight:restartSunshine', (_e, hostId: string) => moon.restartSunshine(hostId))
   handle('moonlight:install', () => installMoonlight())
+  // ---- 远程桌面悬浮球 ----
+  handle('overlay:state', () => overlay.getState())
+  handle('overlay:panel', (_e, open: boolean) => overlay.setPanel(!!open))
+  handle('overlay:dragStart', () => overlay.dragStart())
+  handle('overlay:dragMove', (_e, dx: number, dy: number) => overlay.dragMove(Number(dx) || 0, Number(dy) || 0))
+  handle('overlay:dragEnd', (_e, moved: boolean) => overlay.dragEnd(!!moved))
+  handle('overlay:apply', (_e, patch: StreamPatch) => overlay.apply(pickStreamPatch(patch)))
+  handle('overlay:disconnect', () => overlay.disconnect())
+  handle('overlay:answerLock', (_e, yes: boolean) => overlay.answerLock(!!yes))
 
   // ---- 网络 ----
   handle('net:probe', (_e, ids: string[]) =>
@@ -306,6 +328,7 @@ export function registerIpc(): void {
   routes.initRoutes()
   device.initDevice()
   peersync.initPeerSync()
+  overlay.initOverlay()
   routes.routeEvents.on('changed', (hostId: string) => broadcast('net:routeChanged', hostId))
   // 已经写入过 ~/.ssh/config 的话，主机地址等变化（包括从其他电脑同步过来的）自动更新那个区块，ssh lab 一直可用
   let sshCfgTimer: ReturnType<typeof setTimeout> | null = null

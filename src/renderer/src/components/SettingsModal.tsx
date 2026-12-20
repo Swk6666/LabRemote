@@ -201,6 +201,14 @@ function MoonlightTab() {
           </AsyncButton>
         </div>
       </div>
+      <h3>远程桌面时</h3>
+      <div className="card">
+        <label className="check">
+          <input type="checkbox" checked={settings.streamBall !== false} onChange={(e) => void api.settings.update({ streamBall: e.target.checked })} />{' '}
+          在屏幕边上显示悬浮球：点开可以换分辨率和帧率、切换全屏 / 窗口、看快捷键，按住可以拖到别处
+        </label>
+        <p className="muted small">断开远程桌面后，每次都会问要不要锁定那台电脑的屏幕。</p>
+      </div>
     </div>
   )
 }

@@ -1,10 +1,10 @@
 // 调用本机安装的 Moonlight 客户端：串流、自动配对、列出应用
-import { spawn, execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { spawn, execFile, type ChildProcess } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { EventEmitter } from 'node:events'
-import type { MoonlightStatus } from '../shared/types'
+import type { MoonlightOptions, MoonlightStatus, StreamPatch } from '../shared/types'
 import { store } from './store'
 import { submitPin } from './sunshine'
 import { exec, execScript } from './ssh'
@@ -125,22 +125,137 @@ function tail(lines: string[], text: string): void {
   }
 }
 
-/** 开始串流（不阻塞，Moonlight 自己开窗口） */
-export async function stream(hostId: string, appOverride?: string): Promise<void> {
-  const [cmd, ...prefix] = await requireMoonlight()
-  await ensurePaired(hostId)
-  const h = store.getHost(hostId)
-  const o = h.moonlight
-  const args = [...prefix, 'stream', await moonlightHost(hostId), appOverride || o.app || 'Desktop']
+/**
+ * macOS 上的「全屏」用 Moonlight 自己推荐的原生全屏（borderless，也是 Moonlight 在 Mac 上的默认）：
+ * fullscreen 在 macOS 上会把窗口放到最高一层，盖住所有窗口，悬浮球也会被挡住
+ */
+export function displayModeFor(mode: MoonlightOptions['displayMode']): MoonlightOptions['displayMode'] {
+  return process.platform === 'darwin' && mode === 'fullscreen' ? 'borderless' : mode
+}
+
+/** 主机设置里的串流参数（不含地址和应用名） */
+function optionArgs(o: MoonlightOptions): string[] {
+  const args: string[] = []
   if (o.resolution) args.push('--resolution', o.resolution)
   if (o.fps) args.push('--fps', String(o.fps))
   if (o.bitrate) args.push('--bitrate', String(o.bitrate))
-  if (o.displayMode) args.push('--display-mode', o.displayMode)
+  const mode = displayModeFor(o.displayMode)
+  if (mode) args.push('--display-mode', mode)
   if (o.absoluteMouse !== undefined) args.push(o.absoluteMouse ? '--absolute-mouse' : '--no-absolute-mouse')
   if (o.extraArgs?.trim()) args.push(...o.extraArgs.trim().split(/\s+/))
+  return args
+}
 
+/** 一次远程桌面。换分辨率 / 全屏时会换一个 Moonlight 进程重新连接，会话本身不变 */
+interface StreamSession {
+  hostId: string
+  app: string
+  child: ChildProcess
+  /** 当前这个 Moonlight 进程启动的时间 */
+  startedAt: number
+  /** restart：换了设置，正在重新连接；disconnect：在悬浮球里点了断开 */
+  stopping?: 'restart' | 'disconnect'
+  /** 这个进程是换设置后重新连接开的（之前已经在用远程桌面了） */
+  restarted?: boolean
+  /** Flatpak 版：Moonlight 在沙盒里，child 是外面的 flatpak / bwrap 进程 */
+  flatpak: boolean
+  lines: string[]
+}
+
+/** 远程桌面结束（换设置重新连接不算） */
+export interface StreamEnded {
+  hostId: string
+  /**
+   * 一开始就没连上（很快就退出且返回码非 0，多半是没配对或连不上）：那台电脑没被用上，不用问锁屏。
+   * 换设置后重新连接失败的不算，那之前已经在用了
+   */
+  neverConnected: boolean
+}
+
+const sessions = new Map<string, StreamSession>()
+/** 正在启动（检查配对等）的主机：连点两下「远程桌面」不会开出两个 Moonlight */
+const starting = new Set<string>()
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** 正在远程桌面的主机 */
+export function activeStreams(): string[] {
+  return [...sessions.keys()]
+}
+
+export function sessionPhase(hostId: string): 'running' | 'restarting' | undefined {
+  const s = sessions.get(hostId)
+  if (!s) return undefined
+  return s.stopping === 'restart' ? 'restarting' : 'running'
+}
+
+/**
+ * Flatpak 沙盒里真正的 moonlight 进程（在 rootPid 的子孙里按进程名找）。
+ * 发给外面 flatpak / bwrap 进程的 SIGTERM 不会转给沙盒里的程序，沙盒会被直接杀掉，
+ * Sunshine 要等超时才知道断开了，换设置后马上重新连接会被「连接数已满」挡住
+ */
+function sandboxedMoonlight(rootPid: number): number[] {
+  const kids = new Map<number, number[]>()
+  const names = new Map<number, string>()
+  try {
+    for (const e of readdirSync('/proc')) {
+      if (!/^\d+$/.test(e)) continue
+      try {
+        // 格式：pid (进程名) 状态 父进程 …；进程名里可能有空格和括号，从最后一个 ')' 往后数
+        const stat = readFileSync(`/proc/${e}/stat`, 'utf8')
+        const close = stat.lastIndexOf(')')
+        const ppid = Number(stat.slice(close + 2).split(' ')[1])
+        names.set(Number(e), stat.slice(stat.indexOf('(') + 1, close))
+        kids.set(ppid, [...(kids.get(ppid) ?? []), Number(e)])
+      } catch {
+        // 进程刚好退出了
+      }
+    }
+  } catch {
+    return []
+  }
+  const found: number[] = []
+  const queue = [...(kids.get(rootPid) ?? [])]
+  for (let pid = queue.shift(); pid !== undefined; pid = queue.shift()) {
+    if (names.get(pid) === 'moonlight') found.push(pid)
+    else queue.push(...(kids.get(pid) ?? []))
+  }
+  return found
+}
+
+/**
+ * 让 Moonlight 正常断开：Sunshine 马上知道连接结束了，紧接着重新连接不会被「连接数已满」挡住。
+ * Moonlight 收到 SIGTERM 会断开后退出；Windows 上 taskkill 不加 /F 是给窗口发关闭消息，效果一样。
+ * 8 秒还没退出再强制结束
+ */
+function stopProcess(child: ChildProcess, flatpak = false): void {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const win = process.platform === 'win32'
+  const inner = flatpak && child.pid ? sandboxedMoonlight(child.pid) : []
+  if (win) execFile('taskkill', ['/PID', String(child.pid)], { windowsHide: true }, () => {})
+  else if (inner.length) {
+    for (const pid of inner) {
+      try {
+        process.kill(pid, 'SIGTERM')
+      } catch {
+        // 已经退出了
+      }
+    }
+  } else child.kill('SIGTERM')
+  const timer = setTimeout(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return
+    if (win) execFile('taskkill', ['/F', '/T', '/PID', String(child.pid)], { windowsHide: true }, () => {})
+    else child.kill('SIGKILL')
+  }, 8000)
+  child.once('exit', () => clearTimeout(timer))
+}
+
+/** 按主机现在的设置启动一个 Moonlight 进程 */
+async function launch(hostId: string, app: string, restarted = false): Promise<StreamSession> {
+  const [cmd, ...prefix] = await requireMoonlight()
+  const h = store.getHost(hostId)
+  const args = [...prefix, 'stream', await moonlightHost(hostId), app, ...optionArgs(h.moonlight)]
   const lines: string[] = []
-  const started = Date.now()
   const child = spawn(cmd, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false })
   child.stdout?.on('data', (d: Buffer) => tail(lines, d.toString()))
   child.stderr?.on('data', (d: Buffer) => tail(lines, d.toString()))
@@ -148,19 +263,89 @@ export async function stream(hostId: string, appOverride?: string): Promise<void
     child.once('error', (e) => reject(new Error(`启动 Moonlight 失败：${e.message}`)))
     child.once('spawn', () => resolve())
   })
-  moonlightEvents.emit('state', { hostId, running: true })
-  child.on('exit', (code) => {
-    const quick = Date.now() - started < 8000
-    if (code !== 0 && quick) pairedHosts.delete(hostId)
-    moonlightEvents.emit('state', {
-      hostId,
-      running: false,
-      code,
-      // 很快就退出且返回码非 0，通常是没配对或连不上
-      error: code !== 0 && quick ? lines.slice(-15).join('\n') : undefined
-    })
-  })
+  // 之后的错误（例如结束进程失败）不影响什么，但不能没人接
+  child.on('error', () => {})
+  const s: StreamSession = { hostId, app, child, startedAt: Date.now(), restarted, flatpak: basename(cmd) === 'flatpak', lines }
+  sessions.set(hostId, s)
+  child.on('exit', (code) => void onExit(s, code))
   child.unref()
+  return s
+}
+
+async function onExit(s: StreamSession, code: number | null): Promise<void> {
+  if (sessions.get(s.hostId) !== s) return
+  if (s.stopping === 'restart') {
+    // 等 Sunshine 把上一个连接收完尾，再用新设置连接
+    await sleep(1500)
+    if (sessions.get(s.hostId) !== s) return
+  }
+  // 等的时候又点了断开，就当正常断开
+  if (s.stopping === 'restart') {
+    try {
+      const next = await launch(s.hostId, s.app, true)
+      // 启动新进程的这一会儿里点了断开：新进程也断开（结束时照常问锁屏）
+      if ((s.stopping as StreamSession['stopping']) === 'disconnect') {
+        next.stopping = 'disconnect'
+        stopProcess(next.child, next.flatpak)
+      } else moonlightEvents.emit('session', { hostId: s.hostId, phase: 'running' })
+    } catch (e) {
+      if (sessions.get(s.hostId) === s) sessions.delete(s.hostId)
+      const error = `重新连接失败：${(e as Error).message}`
+      moonlightEvents.emit('state', { hostId: s.hostId, running: false, error })
+      moonlightEvents.emit('ended', { hostId: s.hostId, neverConnected: false } satisfies StreamEnded)
+    }
+    return
+  }
+  sessions.delete(s.hostId)
+  // 很快就退出且返回码非 0，通常是没配对或连不上（自己断开的不算）
+  const failed = !s.stopping && code !== 0 && Date.now() - s.startedAt < 8000
+  if (failed) pairedHosts.delete(s.hostId)
+  moonlightEvents.emit('state', { hostId: s.hostId, running: false, code, error: failed ? s.lines.slice(-15).join('\n') : undefined })
+  moonlightEvents.emit('ended', { hostId: s.hostId, neverConnected: failed && !s.restarted } satisfies StreamEnded)
+}
+
+/** 开始远程桌面（不阻塞，Moonlight 自己开窗口）；返回给界面显示的提示 */
+export async function stream(hostId: string, appOverride?: string): Promise<string> {
+  const cur = sessions.get(hostId)
+  if (cur) {
+    if (cur.stopping === 'restart') return '远程桌面正在用新设置重新连接…'
+    if (cur.stopping === 'disconnect') throw new Error('上一次远程桌面还在断开，过几秒再点')
+    return '这台电脑的远程桌面已经打开了'
+  }
+  if (starting.has(hostId)) return '正在启动 Moonlight…'
+  starting.add(hostId)
+  try {
+    await requireMoonlight()
+    await ensurePaired(hostId)
+    await launch(hostId, appOverride || store.getHost(hostId).moonlight.app || 'Desktop')
+  } finally {
+    starting.delete(hostId)
+  }
+  moonlightEvents.emit('state', { hostId, running: true })
+  moonlightEvents.emit('session', { hostId, phase: 'running' })
+  return '正在启动 Moonlight…'
+}
+
+/** 悬浮球里改了分辨率 / 帧率 / 全屏：记进主机设置（下次也用），正在远程桌面的话用新设置重新连接 */
+export function applyStreamOptions(hostId: string, patch: StreamPatch): void {
+  const h = store.getHost(hostId)
+  const keys = Object.keys(patch) as (keyof StreamPatch)[]
+  if (keys.every((k) => (h.moonlight[k] ?? '') === (patch[k] ?? ''))) return
+  store.patchHost(hostId, { moonlight: { ...h.moonlight, ...patch } })
+  const s = sessions.get(hostId)
+  // 已经在重新连接：等会儿启动时读到的就是新设置
+  if (!s || s.stopping) return
+  s.stopping = 'restart'
+  moonlightEvents.emit('session', { hostId, phase: 'restarting' })
+  stopProcess(s.child, s.flatpak)
+}
+
+/** 断开远程桌面（和在 Moonlight 里按 Ctrl+Alt+Shift+Q 一样，那台电脑上的桌面和程序都不受影响） */
+export function disconnect(hostId: string): void {
+  const s = sessions.get(hostId)
+  if (!s) return
+  s.stopping = 'disconnect'
+  stopProcess(s.child, s.flatpak)
 }
 
 /** 列出 Moonlight 能看到的应用（需要已配对） */

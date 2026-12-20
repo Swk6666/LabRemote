@@ -13,11 +13,13 @@ import type {
   DeviceInvite,
   MoonlightInstallProgress,
   MoonlightStatus,
+  OverlayState,
   ProbeResult,
   PublicConfig,
   SftpEntry,
   Snippet,
   SshKeyInfo,
+  StreamPatch,
   SystemStats,
   TermOpenOptions,
   TermOpenResult,
@@ -185,7 +187,8 @@ export interface Api {
   }
   moonlight: {
     status(): Promise<MoonlightStatus>
-    stream(hostId: string, app?: string): Promise<void>
+    /** 开始远程桌面；返回提示（已经打开了的话不会再开一个） */
+    stream(hostId: string, app?: string): Promise<string>
     pair(hostId: string): Promise<{ ok: boolean; manualPin?: string; message: string }>
     listApps(hostId: string): Promise<{ paired: boolean; apps: string[]; output: string }>
     sunshineApps(hostId: string): Promise<string[]>
@@ -195,6 +198,22 @@ export interface Api {
     onInstallProgress(cb: (p: MoonlightInstallProgress) => void): Unsubscribe
     onState(cb: (s: MoonlightState) => void): Unsubscribe
     onPaired(cb: (s: { hostId: string; ok: boolean }) => void): Unsubscribe
+  }
+  /** 远程桌面悬浮球窗口自己用 */
+  overlay: {
+    state(): Promise<OverlayState>
+    onState(cb: (s: OverlayState) => void): Unsubscribe
+    /** 展开 / 收起面板 */
+    panel(open: boolean): Promise<void>
+    dragStart(): Promise<void>
+    /** 相对按下时的位移（屏幕坐标） */
+    dragMove(dx: number, dy: number): Promise<void>
+    dragEnd(moved: boolean): Promise<void>
+    /** 换分辨率 / 帧率 / 全屏（自动重新连接） */
+    apply(patch: StreamPatch): Promise<void>
+    disconnect(): Promise<void>
+    /** 断开后问的「要不要锁屏」 */
+    answerLock(yes: boolean): Promise<void>
   }
   net: {
     /** 检测所有线路并选出当前使用的线路 */

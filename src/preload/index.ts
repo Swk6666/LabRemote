@@ -147,6 +147,17 @@ const api: Api = {
     onState: on('moonlight:state'),
     onPaired: on('moonlight:paired')
   },
+  overlay: {
+    state: call('overlay:state'),
+    onState: on('overlay:state'),
+    panel: call('overlay:panel'),
+    dragStart: call('overlay:dragStart'),
+    dragMove: call('overlay:dragMove'),
+    dragEnd: call('overlay:dragEnd'),
+    apply: call('overlay:apply'),
+    disconnect: call('overlay:disconnect'),
+    answerLock: call('overlay:answerLock')
+  },
   net: {
     probe: call('net:probe'),
     wake: call('net:wake'),

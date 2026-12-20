@@ -87,6 +87,9 @@ if (!app.requestSingleInstanceLock()) {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore()
       mainWindow.focus()
+    } else if (app.isReady()) {
+      // 主窗口关了、但远程桌面的悬浮球还开着（程序还在运行）：再打开一次 LabRemote 就把主窗口开回来
+      createWindow()
     }
   })
 
@@ -105,8 +108,9 @@ if (!app.requestSingleInstanceLock()) {
       // 传输用的连接多半也断了：立即断开，让传输任务马上重连续传
       dropTransferConns()
     })
+    // 点程序坞图标：主窗口关掉了就重新打开（远程桌面的悬浮球窗口不算）
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+      if (!mainWindow) createWindow()
     })
   })
 

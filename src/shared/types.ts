@@ -142,6 +142,44 @@ export interface LocalSettings {
   /** 上次和我的其他电脑直接同步（经 SSH）的时间和结果 */
   peerSyncAt?: number
   peerSyncMessage?: string
+  /** 远程桌面时在屏幕边上显示悬浮球；不设置表示显示 */
+  streamBall?: boolean
+  /** 悬浮球停在屏幕哪一边、离顶部多远（0 顶部 ~ 1 底部） */
+  streamBallPos?: { side: 'left' | 'right'; y: number }
+}
+
+/** 悬浮球里能直接改的串流设置（改完自动重新连接） */
+export type StreamPatch = Partial<Pick<MoonlightOptions, 'resolution' | 'fps' | 'displayMode'>>
+
+/** 远程桌面悬浮球（单独的小窗口）的状态 */
+export interface OverlayState {
+  /** ball 悬浮球；panel 点开后的面板；lock 断开后问要不要锁屏 */
+  mode: 'ball' | 'panel' | 'lock'
+  /** 悬浮球停在屏幕哪一边，面板往另一边展开 */
+  side: 'left' | 'right'
+  /** 本机系统，决定快捷键怎么写 */
+  platform: string
+  /** 本机屏幕的实际像素，例如 2940x1912 */
+  screen: string
+  /** 本机屏幕的刷新率 */
+  refresh: number
+  stream?: {
+    hostId: string
+    hostName: string
+    hostOs: HostOS
+    /** restarting：换了设置，正在重新连接 */
+    phase: 'running' | 'restarting'
+    resolution: string
+    fps: number
+    /** 这台电脑上实际用的显示模式（macOS 上的全屏是 borderless） */
+    displayMode: MoonlightOptions['displayMode']
+  }
+  lock?: {
+    hostId: string
+    hostName: string
+    phase: 'ask' | 'locking' | 'done' | 'error'
+    message?: string
+  }
 }
 
 /** 「添加电脑」生成的邀请：邀请码发到新电脑上粘贴，配对码在新电脑上输入 */

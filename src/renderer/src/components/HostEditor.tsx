@@ -280,16 +280,23 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
               <Field label="码率 (Kbps)" hint="0 = 自动；校园网有线可以试 30000~80000">
                 <input className="input" type="number" value={draft.moonlight.bitrate ?? 0} onChange={(e) => setMoon({ bitrate: Number(e.target.value) || 0 })} />
               </Field>
-              <Field label="显示模式">
+              <Field label="显示模式" hint={api.platform === 'darwin' ? 'Mac 上的全屏是原生全屏，远程桌面的悬浮球能显示在上面' : undefined}>
                 <select
                   className="input"
-                  value={draft.moonlight.displayMode ?? ''}
+                  value={api.platform === 'darwin' && draft.moonlight.displayMode === 'fullscreen' ? 'borderless' : (draft.moonlight.displayMode ?? '')}
                   onChange={(e) => setMoon({ displayMode: e.target.value as HostConfig['moonlight']['displayMode'] })}
                 >
                   <option value="">跟随 Moonlight 设置</option>
                   <option value="windowed">窗口</option>
-                  <option value="borderless">无边框</option>
-                  <option value="fullscreen">全屏</option>
+                  {api.platform === 'darwin' ? (
+                    // macOS 的独占全屏会盖住所有窗口（Moonlight 在 Mac 上也不推荐），这里的「全屏」就是原生全屏
+                    <option value="borderless">全屏</option>
+                  ) : (
+                    <>
+                      <option value="borderless">无边框</option>
+                      <option value="fullscreen">全屏</option>
+                    </>
+                  )}
                 </select>
               </Field>
               <Field label="鼠标" wide>

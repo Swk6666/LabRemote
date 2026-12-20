@@ -40,8 +40,7 @@ export function HostView({ host }: { host: HostConfig }) {
       if (!ok || !(await installer.install())) return
       if (!(await api.moonlight.status()).found) return
     }
-    await api.moonlight.stream(host.id)
-    toast('正在启动 Moonlight…', 'ok')
+    toast(await api.moonlight.stream(host.id), 'ok')
   }
   // 每个子页面第一次打开后保持挂载，切换回来不丢状态
   const [visited, setVisited] = useState<Set<Sub>>(new Set(['overview']))
