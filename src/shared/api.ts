@@ -212,6 +212,8 @@ export interface Api {
     /** 换分辨率 / 帧率 / 全屏（自动重新连接） */
     apply(patch: StreamPatch): Promise<void>
     disconnect(): Promise<void>
+    /** 打开快捷键页时看一下那台电脑的屏幕（各按哪个 F 键切过去），结果随状态推过来 */
+    screens(): Promise<void>
     /** 断开后问的「要不要锁屏」 */
     answerLock(yes: boolean): Promise<void>
   }

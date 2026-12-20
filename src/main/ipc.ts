@@ -270,6 +270,7 @@ export function registerIpc(): void {
   handle('overlay:dragEnd', (_e, moved: boolean) => overlay.dragEnd(!!moved))
   handle('overlay:apply', (_e, patch: StreamPatch) => overlay.apply(pickStreamPatch(patch)))
   handle('overlay:disconnect', () => overlay.disconnect())
+  handle('overlay:screens', () => overlay.refreshScreens())
   handle('overlay:answerLock', (_e, yes: boolean) => overlay.answerLock(!!yes))
 
   // ---- 网络 ----

@@ -174,6 +174,8 @@ export interface OverlayState {
     /** 这台电脑上实际用的显示模式（macOS 上的全屏是 borderless） */
     displayMode: MoonlightOptions['displayMode']
     quality?: StreamQuality
+    /** 那台电脑的几块屏幕各按哪个 F 键切过去（打开快捷键页时才去查，还没查过时没有） */
+    screens?: RemoteScreens
   }
   lock?: {
     hostId: string
@@ -183,6 +185,29 @@ export interface OverlayState {
     /** 没问就结束时说明一下为什么（例如那台电脑自己锁上了） */
     detail?: string
   }
+}
+
+/**
+ * 远程电脑上的一块屏幕：按住 Ctrl+Alt+Shift（Mac 上 ⌃⌥⇧）再按 F 几，Sunshine 就改传这块屏幕。
+ * 主进程从那台电脑上 Sunshine 的日志（Linux 上再加 xrandr）里看出来
+ */
+export interface RemoteScreen {
+  /** 对应的 F 键；有好几个时是说哪个键对哪块不一定（例如 Windows 上三块以上的屏幕） */
+  keys: number[]
+  /** 例如「左边」「右边 · 主屏」「整个桌面（2 块屏一起）」 */
+  label: string
+  /** 小字：接口或显示器的名字、分辨率，例如「HDMI-0 · 5120×2880」 */
+  detail?: string
+  /** 现在传过来的就是它 */
+  current?: boolean
+}
+
+export interface RemoteScreens {
+  /** ok 查到了每块屏幕；guess 查不到，只能按 Sunshine 的规则说个大概 */
+  status: 'ok' | 'guess'
+  screens: RemoteScreen[]
+  /** 补充说明，例如 F 键为什么不是从 F1 开始、为什么只能按顺序试 */
+  note?: string
 }
 
 /** 远程桌面的连接质量（悬浮球面板里显示）：LabRemote 每秒测一次延迟，加上 Moonlight 日志里报告的情况 */

@@ -1,6 +1,6 @@
 // 远程桌面悬浮球窗口：悬浮球 / 点开后的面板 / 断开后的锁屏询问，状态全部由主进程推过来
 import { useEffect, useRef, useState } from 'react'
-import { OS_LABEL, type HostOS, type OverlayState, type StreamPatch, type StreamQuality } from '../../../shared/types'
+import { OS_LABEL, type HostOS, type OverlayState, type RemoteScreens, type StreamPatch, type StreamQuality } from '../../../shared/types'
 
 type Stream = NonNullable<OverlayState['stream']>
 type Lock = NonNullable<OverlayState['lock']>
@@ -168,7 +168,7 @@ function Panel({ s, stream }: { s: OverlayState; stream: Stream }) {
           快捷键
         </button>
       </div>
-      <div className="body">{tab === 'video' ? <VideoTab s={s} stream={stream} mac={mac} full={full} windowed={windowed} /> : <KeysTab mac={mac} os={stream.hostOs} />}</div>
+      <div className="body">{tab === 'video' ? <VideoTab s={s} stream={stream} mac={mac} full={full} windowed={windowed} /> : <KeysTab mac={mac} os={stream.hostOs} screens={stream.screens} />}</div>
       <div className="ft">
         <button className="danger" onClick={() => void api.disconnect()}>
           断开远程桌面
@@ -384,15 +384,51 @@ function Combo({ keys, mac, os }: { keys: Key[][]; mac: boolean; os: HostOS }) {
   )
 }
 
-function KeysTab({ mac, os }: { mac: boolean; os: HostOS }) {
-  const mods: Key[] = ['ctrl', 'alt', 'shift']
+const MODS: Key[] = ['ctrl', 'alt', 'shift']
+
+/** 切换那台电脑的屏幕：Sunshine 的快捷键，同样三个键加 F 几（每块屏幕按哪个 F 键由主进程查出来） */
+function ScreensSec({ screens, mac, os }: { screens?: RemoteScreens; mac: boolean; os: HostOS }) {
+  return (
+    <div className="sec">
+      <div className="sec-label">
+        切换屏幕：按住 <Combo keys={[MODS]} mac={mac} os={os} /> 再按
+      </div>
+      {screens ? (
+        <div className="keys">
+          {screens.screens.map((r) => (
+            <div className="key-row" key={`${r.keys.join()}${r.label}`}>
+              <Combo keys={r.keys.map((k) => [`F${k}`])} mac={mac} os={os} />
+              <span className="what">
+                {r.label}
+                {r.current && <span className="now">正在看</span>}
+                {r.detail && <small>{r.detail}</small>}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="note tight">正在看那台电脑接了哪些屏幕…</p>
+      )}
+      {screens?.note && <p className="note tight">{screens.note}</p>}
+      {mac && <p className="note tight">Mac 上还要按住 fn（不想按 fn：系统设置 → 键盘 → 键盘快捷键 → 功能键）</p>}
+    </div>
+  )
+}
+
+function KeysTab({ mac, os, screens }: { mac: boolean; os: HostOS; screens?: RemoteScreens }) {
+  // 每次打开都重新查：在 Moonlight 里切了屏幕，「正在看」要跟着变
+  useEffect(() => {
+    void api.screens()
+  }, [])
   const superName = os === 'windows' ? 'Win 键' : os === 'macos' ? '⌘' : 'Super（Win 键）'
   return (
     <>
+      {/* 放在最前面：这一段因电脑而异，放在 Moonlight 的快捷键后面要滚动才看得到 */}
+      <ScreensSec screens={screens} mac={mac} os={os} />
       <div className="sec">
         {/* Moonlight 的快捷键都是同样三个键加一个字母：三个键写在标题里，下面每行只写字母 */}
         <div className="sec-label">
-          Moonlight：按住 <Combo keys={[mods]} mac={mac} os={os} /> 再按
+          Moonlight：按住 <Combo keys={[MODS]} mac={mac} os={os} /> 再按
         </div>
         <div className="keys">
           {MOONLIGHT_KEYS.map(([k, text]) => (

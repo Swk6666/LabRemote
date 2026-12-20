@@ -7,6 +7,7 @@ import { store } from './store'
 import * as moon from './moonlight'
 import { keepUnlocked, lockScreen, lockState, type LockState } from './lockscreen'
 import * as quality from './quality'
+import { cachedScreens, forgetScreens, loadScreens } from './screens'
 
 /** 窗口大小：悬浮球本身 46px，四周留出阴影的位置 */
 const BALL = 60
@@ -91,7 +92,8 @@ function buildState(): OverlayState {
         resolution: h.moonlight.resolution ?? '',
         fps: h.moonlight.fps ?? 0,
         displayMode: moon.displayModeFor(h.moonlight.displayMode ?? ''),
-        quality: quality.snapshot(h.id)
+        quality: quality.snapshot(h.id),
+        screens: cachedScreens(h.id)
       }
     } catch {
       // 主机刚被删除
@@ -249,6 +251,15 @@ export function apply(patch: StreamPatch): void {
   push()
 }
 
+/** 打开快捷键页时：看一下那台电脑有哪些屏幕、现在传的是哪块，查到了推给面板 */
+export function refreshScreens(): void {
+  const host = streamHost
+  if (!host) return
+  void loadScreens(host).then(() => {
+    if (streamHost === host) push()
+  })
+}
+
 export function disconnect(): void {
   if (!streamHost) return
   const host = streamHost
@@ -395,6 +406,8 @@ function onSession(hostId: string): void {
 }
 
 function onEnded(e: moon.StreamEnded): void {
+  // 下次连上时屏幕可能换了
+  forgetScreens(e.hostId)
   if (streamHost === e.hostId) {
     streamHost = moon.activeStreams().find((h) => h !== e.hostId) ?? null
     if (mode === 'panel') mode = 'ball'

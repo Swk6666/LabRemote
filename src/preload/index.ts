@@ -156,6 +156,7 @@ const api: Api = {
     dragEnd: call('overlay:dragEnd'),
     apply: call('overlay:apply'),
     disconnect: call('overlay:disconnect'),
+    screens: call('overlay:screens'),
     answerLock: call('overlay:answerLock')
   },
   net: {
