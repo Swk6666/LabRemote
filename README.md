@@ -31,9 +31,9 @@ npm run dist:win     # 打包 Windows 安装包 + 便携版（在 Windows 上）
 npm run dist:mac     # 打包 dmg（在 macOS 上）
 ```
 
-三个平台的安装包最好在各自系统上打包。推到 GitHub 后打一个 `v*` 标签，`.github/workflows/build.yml` 会在 GitHub Actions 上同时构建三个平台并上传产物。
+三个平台的安装包最好在各自系统上打包。也可以推一个 `v*` 标签（版本号和 `package.json` 里的一致，例如 `git tag v0.1.0 && git push origin v0.1.0`），`.github/workflows/build.yml` 会在 GitHub Actions 上同时构建三个平台，打好的安装包放在仓库的 **Releases** 页面。
 
-> 目前没有代码签名：macOS 第一次打开需要右键 →「打开」，Windows SmartScreen 需要点「仍要运行」。
+> 目前没有代码签名（macOS 用的是临时签名）：Windows 提示「Windows 已保护你的电脑」时点「更多信息 → 仍要运行」；Mac 提示无法打开时，到「系统设置 → 隐私与安全性」里点「仍要打开」（macOS 14 及更早也可以右键 →「打开」）。
 
 ## 第一次使用
 
@@ -161,7 +161,7 @@ sudo tailscale up
 
 **反方向连不上怎么办**（比如在实验室连宿舍的电脑）：宿舍网、无线网常常不让别的电脑主动连进来，而实验室的服务器一般没有这个限制，所以可能出现「宿舍能连实验室、实验室连不了宿舍」。这时在两台电脑上都装 Tailscale（或 ZeroTier）并登录同一个账号：LabRemote 会自动记下它的地址，连不上校园网地址时改用它，远程桌面也能用。Tailscale 打通直连时延迟很低；如果「连接线路」里延迟很高，多半是走了海外中转。
 
-**Windows / Mac 上安装 LabRemote**：在那台电脑上 `npm run dist:win` / `npm run dist:mac` 打包，或者推一个 `v*` 标签让 GitHub Actions 同时打出三个平台的安装包（见上面「开发与打包」）。
+**Windows / Mac 上安装 LabRemote**：在那台电脑的浏览器里登录 GitHub，到仓库的 Releases 页面下载对应的安装包（仓库是私有的，要先登录）。Mac 分 Apple 芯片（带 arm64）和 Intel 两个版本。新版本的安装包怎么打见上面「开发与打包」。
 
 ## 安全说明
 

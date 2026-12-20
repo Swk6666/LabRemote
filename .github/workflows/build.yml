@@ -20,11 +20,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run dist
+      # 只打包不发布：三个平台的安装包由下面的 release 任务统一放进一个 Release。
+      # 用 bash：Windows 的 PowerShell 可能吞掉传给 npm 的 --
+      - run: npm run dist -- --publish never
+        shell: bash
         env:
-          # 未签名构建；macOS 首次打开需右键「打开」
+          # 没有签名证书，不去钥匙串里找；macOS 用临时签名（见 electron-builder.yml）
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-artifact@v4
         with:
           name: LabRemote-${{ matrix.os }}
@@ -33,4 +35,38 @@ jobs:
             dist/*.deb
             dist/*.exe
             dist/*.dmg
-          if-no-files-found: ignore
+          if-no-files-found: error
+          # 打标签时安装包会放进 Release，这里只是中转，保留 1 天，省 Actions 的存储空间
+          retention-days: ${{ github.ref_type == 'tag' && 1 || 7 }}
+
+  release:
+    # 打 v* 标签、三个平台都打包成功后，把安装包放进同一个 GitHub Release（在仓库的 Releases 页面下载）
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 发布到 Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          cat > notes.md <<'EOF'
+          | 电脑 | 下载哪个 |
+          |---|---|
+          | Windows | `LabRemote.Setup.*.exe` 是安装版；`LabRemote.0.*.exe` 是免安装版，双击直接运行 |
+          | Mac（Apple 芯片：M1 及以后） | 带 `arm64` 的 `.dmg` |
+          | Mac（Intel 芯片） | 不带 `arm64` 的 `.dmg` |
+          | Ubuntu | `.deb`：`sudo apt install <完整路径>`；或者 `.AppImage` 直接运行 |
+
+          没有代码签名：Windows 提示「Windows 已保护你的电脑」时点「更多信息 → 仍要运行」；
+          Mac 提示无法打开时，到「系统设置 → 隐私与安全性」里点「仍要打开」（macOS 14 及更早也可以右键 →「打开」）。
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "LabRemote $GITHUB_REF_NAME" --notes-file notes.md \
+            || gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber

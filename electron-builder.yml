@@ -12,6 +12,10 @@ npmRebuild: false
 asarUnpack: []
 mac:
   category: public.app-category.developer-tools
+  # 没有 Apple 开发者证书：用临时签名（ad-hoc）。不签名的话，Apple 芯片的 Mac 下载后会提示「已损坏，无法打开」。
+  # 临时签名配合 hardened runtime 会被库验证拦下、打不开；不做公证也用不到它，所以关掉
+  identity: '-'
+  hardenedRuntime: false
   target:
     - target: dmg
       arch: [arm64, x64]
