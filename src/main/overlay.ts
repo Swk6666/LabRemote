@@ -5,12 +5,13 @@ import { join } from 'node:path'
 import type { OverlayState, StreamPatch } from '../shared/types'
 import { store } from './store'
 import * as moon from './moonlight'
-import { lockScreen } from './lockscreen'
+import { keepUnlocked, lockScreen, lockState, type LockState } from './lockscreen'
+import * as quality from './quality'
 
 /** 窗口大小：悬浮球本身 46px，四周留出阴影的位置 */
 const BALL = 60
 const PANEL_W = 320
-const PANEL_H = 490
+const PANEL_H = 660
 const LOCK_W = 400
 const LOCK_H = 190
 /** 离屏幕边缘 */
@@ -25,6 +26,9 @@ let streamHost: string | null = null
 let mode: OverlayState['mode'] = 'ball'
 let lock: OverlayState['lock']
 const lockQueue: string[] = []
+/** 刚断开、正在看锁没锁的电脑（值是这次检查的编号；又连上了就删掉，检查结果作废） */
+const checking = new Map<string, number>()
+let checkSeq = 0
 let dragOrigin: Rectangle | null = null
 
 const ballEnabled = (): boolean => store.getSettings().streamBall !== false
@@ -86,7 +90,8 @@ function buildState(): OverlayState {
         phase: moon.sessionPhase(h.id) ?? 'running',
         resolution: h.moonlight.resolution ?? '',
         fps: h.moonlight.fps ?? 0,
-        displayMode: moon.displayModeFor(h.moonlight.displayMode ?? '')
+        displayMode: moon.displayModeFor(h.moonlight.displayMode ?? ''),
+        quality: quality.snapshot(h.id)
       }
     } catch {
       // 主机刚被删除
@@ -191,7 +196,11 @@ function close(): void {
 function refresh(focus = false): void {
   if (lock) mode = 'lock'
   else if (streamHost && ballEnabled()) mode = mode === 'panel' ? 'panel' : 'ball'
-  else return close()
+  else if (checking.size) {
+    // 刚断开、正在看那台电脑锁没锁：先藏起来，不关窗口（马上要用它来问）
+    if (win && !win.isDestroyed()) win.hide()
+    return
+  } else return close()
   const w = ensureWindow()
   w.setBounds(mode === 'panel' ? panelBounds() : mode === 'lock' ? lockBounds() : ballBounds())
   push()
@@ -275,7 +284,11 @@ export async function answerLock(yes: boolean): Promise<void> {
   const cur = lock
   if (!cur || (cur.phase === 'locking' && yes)) return
   // 「不用」、关掉结果；正在锁的时候按 Esc 只是把窗口收起来（锁屏请求已经发出去了，结果不再显示）
-  if (cur.phase !== 'ask' || !yes) return finishLock(cur)
+  if (cur.phase !== 'ask' || !yes) {
+    // 选了「不用」：那台电脑如果设置了断开后自动锁屏，告诉它这次别锁
+    if (cur.phase === 'ask') void keepUnlocked(cur.hostId)
+    return finishLock(cur)
+  }
   const busy = { ...cur, phase: 'locking' as const }
   lock = busy
   push()
@@ -293,7 +306,79 @@ export async function answerLock(yes: boolean): Promise<void> {
   }
 }
 
+/** 断开后先看一眼那台电脑是不是已经锁上了（例如那边设置了断开远程桌面就自动锁屏）：锁上了就不用问 */
+const CHECK_TIMEOUT = 2500
+/** 问着的时候跟着看多久：那台电脑自己锁屏（例如断开 15 秒后自动锁屏）就不用再答了 */
+const WATCH_FOR = 30000
+/** 不用问时的提示显示多久 */
+const NOTICE_MS = 2200
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** 正在进行的检查：连接卡住时不叠加新的检查 */
+const inflight = new Map<string, Promise<LockState | null>>()
+
+function stateWithin(hostId: string): Promise<LockState | null> {
+  let p = inflight.get(hostId)
+  if (!p) {
+    p = lockState(hostId)
+      .catch(() => null)
+      .finally(() => inflight.delete(hostId))
+    inflight.set(hostId, p)
+  }
+  return Promise.race([p, sleep(CHECK_TIMEOUT).then(() => null)])
+}
+
+async function afterDisconnect(hostId: string): Promise<void> {
+  const token = ++checkSeq
+  checking.set(hostId, token)
+  const st = await stateWithin(hostId)
+  // 这期间又连上了（onSession 会清掉），就不问了
+  if (checking.get(hostId) !== token) return
+  checking.delete(hostId)
+  if (st === 'locked') notice(hostId, (name) => `「${name}」已经锁屏了`, '远程桌面断开后它自己锁上了，不用再锁。')
+  else if (st === 'none') notice(hostId, (name) => `「${name}」上没有登录的桌面，不需要锁屏`)
+  else {
+    // 没锁，或者看不出来（例如连不上）：照常问
+    askLock(hostId)
+    if (lock?.hostId === hostId && lock.phase === 'ask') void watchWhileAsking(hostId)
+  }
+  // 问的时候要用键盘（回车锁屏、Esc 不用）；只是提示一下就不抢
+  refresh(lock?.phase === 'ask')
+}
+
+/** 不用问的时候：显示一下就自己关掉，也不抢键盘 */
+function notice(hostId: string, text: (name: string) => string, detail?: string): void {
+  let name: string
+  try {
+    name = store.getHost(hostId).name
+  } catch {
+    return
+  }
+  // 正在问别的电脑：这条提示不打断它
+  if (lock) return
+  const done: NonNullable<OverlayState['lock']> = { hostId, hostName: name, phase: 'done', message: text(name), detail }
+  lock = done
+  setTimeout(() => finishLock(done), NOTICE_MS)
+}
+
+async function watchWhileAsking(hostId: string): Promise<void> {
+  const until = Date.now() + WATCH_FOR
+  while (Date.now() < until) {
+    await sleep(1000)
+    const cur = lock
+    if (!cur || cur.hostId !== hostId || cur.phase !== 'ask') return
+    const st = await stateWithin(hostId)
+    if (lock !== cur || st !== 'locked') continue
+    const done = { ...cur, phase: 'done' as const, message: `「${cur.hostName}」已经锁屏了`, detail: '它自己锁上了（那台电脑可能设置了断开后自动锁屏），不用再锁。' }
+    lock = done
+    push()
+    setTimeout(() => finishLock(done), NOTICE_MS)
+    return
+  }
+}
+
 function onSession(hostId: string): void {
+  checking.delete(hostId)
   // 这台电脑又连上了：不用再问锁屏
   const i = lockQueue.indexOf(hostId)
   if (i >= 0) lockQueue.splice(i, 1)
@@ -314,8 +399,9 @@ function onEnded(e: moon.StreamEnded): void {
     streamHost = moon.activeStreams().find((h) => h !== e.hostId) ?? null
     if (mode === 'panel') mode = 'ball'
   }
-  // 一开始就连不上 / 没配对的，不用问锁屏；自己断开的、在 Moonlight 里退出的、用着用着断掉的都问
-  if (!e.neverConnected) askLock(e.hostId)
+  // 一开始就连不上 / 没配对的，不用问锁屏；自己断开的、在 Moonlight 里退出的、用着用着断掉的都问（已经锁上了就不问）。
+  // 先登记这次检查（同步完成），下面的 refresh 就只把窗口藏起来、不关掉
+  if (!e.neverConnected) void afterDisconnect(e.hostId)
   refresh(!!lock)
 }
 
@@ -325,6 +411,10 @@ export function initOverlay(): void {
     else push()
   })
   moon.moonlightEvents.on('ended', (e: moon.StreamEnded) => onEnded(e))
+  // 连接质量每秒更新：面板开着时刷新；收起时只在评级变了的时候刷新（悬浮球上的小圆点）
+  quality.qualityEvents.on('update', (hostId: string, changed: boolean) => {
+    if (hostId === streamHost && (mode === 'panel' || changed)) push()
+  })
   // 主机改名、在主机设置里改了分辨率等
   store.on('config-changed', () => {
     if (streamHost) {

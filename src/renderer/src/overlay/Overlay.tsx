@@ -1,6 +1,6 @@
 // 远程桌面悬浮球窗口：悬浮球 / 点开后的面板 / 断开后的锁屏询问，状态全部由主进程推过来
 import { useEffect, useRef, useState } from 'react'
-import { OS_LABEL, type HostOS, type OverlayState, type StreamPatch } from '../../../shared/types'
+import { OS_LABEL, type HostOS, type OverlayState, type StreamPatch, type StreamQuality } from '../../../shared/types'
 
 type Stream = NonNullable<OverlayState['stream']>
 type Lock = NonNullable<OverlayState['lock']>
@@ -24,12 +24,13 @@ export function Overlay() {
   if (!s) return null
   if (s.mode === 'lock' && s.lock) return <LockPrompt lock={s.lock} />
   if (s.mode === 'panel' && s.stream) return <Panel s={s} stream={s.stream} />
-  return <Ball restarting={s.stream?.phase === 'restarting'} />
+  return <Ball restarting={s.stream?.phase === 'restarting'} level={s.stream?.quality?.level} />
 }
 
 // ---------- 悬浮球：点一下展开，按住拖动（松手贴到屏幕边上） ----------
 
-function Ball({ restarting }: { restarting: boolean }) {
+function Ball({ restarting, level }: { restarting: boolean; level?: StreamQuality['level'] }) {
+  const warn = level === 'fair' || level === 'poor'
   const [idle, setIdle] = useState(false)
   const idleTimer = useRef(0)
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null)
@@ -55,11 +56,12 @@ function Ball({ restarting }: { restarting: boolean }) {
   }
 
   return (
-    <div className={`ball-wrap${idle && !restarting ? ' idle' : ''}`} onPointerEnter={wake} onPointerLeave={wake}>
+    // 连接较差时不变淡，让人注意到
+    <div className={`ball-wrap${idle && !restarting && level !== 'poor' ? ' idle' : ''}`} onPointerEnter={wake} onPointerLeave={wake}>
       <button
         className="ball"
         aria-label="远程桌面工具"
-        title="远程桌面工具：换分辨率、全屏 / 窗口、看快捷键（按住可以拖动）"
+        title={warn ? `${LEVEL_TEXT[level]}：点开看详情` : '远程桌面工具：连接质量、换分辨率、全屏 / 窗口、看快捷键（按住可以拖动）'}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') void api.panel(true)
         }}
@@ -103,6 +105,7 @@ function Ball({ restarting }: { restarting: boolean }) {
         <span className="ring r2" />
         <span className="ring r3" />
         {restarting && <span className="ball-spin" />}
+        {warn && <span className={`ball-dot ${level}`} />}
       </button>
     </div>
   )
@@ -134,9 +137,11 @@ function Panel({ s, stream }: { s: OverlayState; stream: Stream }) {
   const busy = stream.phase === 'restarting'
   const full = stream.displayMode === 'fullscreen' || stream.displayMode === 'borderless'
   const windowed = stream.displayMode === 'windowed'
+  const v = stream.quality?.video
+  // 主机设置里没选的，显示 Moonlight 实际用的
   const summary = [
-    stream.resolution ? fmtRes(stream.resolution) : '默认分辨率',
-    stream.fps ? `${stream.fps} 帧` : '默认帧率',
+    stream.resolution ? fmtRes(stream.resolution) : v ? `${v.width}×${v.height}` : '默认分辨率',
+    stream.fps ? `${stream.fps} 帧` : v ? `${v.fps} 帧` : '默认帧率',
     full ? '全屏' : windowed ? '窗口' : ''
   ]
     .filter(Boolean)
@@ -145,7 +150,7 @@ function Panel({ s, stream }: { s: OverlayState; stream: Stream }) {
   return (
     <div className="panel">
       <div className="hd">
-        <span className={`hd-dot${busy ? ' busy' : ''}`} />
+        <span className={`hd-dot${busy ? ' busy' : ` ${stream.quality?.level ?? ''}`}`} />
         <div className="hd-main">
           <div className="hd-title">{stream.hostName}</div>
           <div className="hd-sub">{busy ? '正在用新设置重新连接…' : summary}</div>
@@ -154,6 +159,7 @@ function Panel({ s, stream }: { s: OverlayState; stream: Stream }) {
           ×
         </button>
       </div>
+      {stream.quality && <Quality q={stream.quality} />}
       <div className="seg" role="tablist">
         <button role="tab" className={tab === 'video' ? 'on' : ''} onClick={() => setTab('video')}>
           画面
@@ -168,6 +174,95 @@ function Panel({ s, stream }: { s: OverlayState; stream: Stream }) {
           断开远程桌面
         </button>
       </div>
+    </div>
+  )
+}
+
+// ---------- 连接质量 ----------
+
+const LEVEL_TEXT: Record<StreamQuality['level'], string> = {
+  good: '连接很好',
+  fair: '连接一般',
+  poor: '连接较差',
+  measuring: '正在测连接质量…',
+  unreachable: '测不到延迟'
+}
+
+const REASON_TEXT: Record<NonNullable<StreamQuality['reason']>, string> = {
+  moonlight: 'Moonlight 提示网络跟不上，画面会卡：换低一点的分辨率或帧率，或者在主机设置里调低码率',
+  loss: '有丢包，画面可能花屏或卡一下：用 Wi-Fi 的话，换有线或 5 GHz 会好很多',
+  jitter: '延迟忽高忽低，多半是 Wi-Fi 引起的：换有线或 5 GHz 会稳很多',
+  latency: '延迟偏高：可能绕了远路，例如 Tailscale 没打通直连、走了中转'
+}
+
+const ms = (v?: number): string => (v === undefined ? '—' : v < 1 ? '<1 ms' : `${Math.round(v)} ms`)
+
+function Bars({ level }: { level: StreamQuality['level'] }) {
+  const n = level === 'good' ? 3 : level === 'fair' ? 2 : level === 'poor' ? 1 : 0
+  return (
+    <svg className="bars" width="16" height="14" viewBox="0 0 16 14" aria-hidden>
+      {[0, 1, 2].map((i) => (
+        <rect key={i} x={i * 5.5} y={9 - i * 4.5} width="4" height={5 + i * 4.5} rx="1" className={i < n ? 'on' : ''} />
+      ))}
+    </svg>
+  )
+}
+
+/** 最近一分钟的延迟曲线：最新的在最右边；没有回应的那一秒画一道红线 */
+function Spark({ samples }: { samples: (number | null)[] }) {
+  const N = 60
+  const H = 28
+  const top = Math.max(20, ...samples.filter((v): v is number => v !== null)) * 1.15
+  const x0 = N - samples.length
+  const y = (v: number): string => (H - 2 - (v / top) * (H - 4)).toFixed(2)
+  const segs: string[][] = []
+  let cur: string[] = []
+  samples.forEach((v, i) => {
+    if (v === null) {
+      if (cur.length) segs.push(cur)
+      cur = []
+    } else cur.push(`${x0 + i},${y(v)}`)
+  })
+  if (cur.length) segs.push(cur)
+  return (
+    <svg className="spark" viewBox={`0 0 ${N - 1} ${H}`} preserveAspectRatio="none" aria-hidden>
+      <line className="base" x1="0" x2={N - 1} y1={H - 1.5} y2={H - 1.5} />
+      {samples.map((v, i) => (v === null ? <rect key={`x${i}`} className="lost" x={x0 + i - 0.35} y="0" width="0.7" height={H} /> : null))}
+      {segs.map((seg, i) => (
+        // 单独一个点也画成一小段，不然看不见
+        <polyline key={i} points={seg.length > 1 ? seg.join(' ') : `${Number(seg[0].split(',')[0]) - 0.4},${seg[0].split(',')[1]} ${seg[0]}`} />
+      ))}
+    </svg>
+  )
+}
+
+function Quality({ q }: { q: StreamQuality }) {
+  const v = q.video
+  const video = [v ? `${v.codec}${v.tenBit ? ' 10 位' : ''}${v.yuv444 ? ' 4:4:4' : ''}` : '', q.bitrate ? `${Math.round(q.bitrate / 1000)} Mbps` : '']
+    .filter(Boolean)
+    .join(' · ')
+  const known = q.samples.filter((x): x is number => x !== null)
+  const hint = q.reason ? REASON_TEXT[q.reason] : q.level === 'unreachable' ? '那台电脑没有回应测速，不影响远程桌面' : ''
+  return (
+    <div className={`quality ${q.level}`}>
+      <div className="q-top">
+        <Bars level={q.level} />
+        <span className="q-label">{LEVEL_TEXT[q.level]}</span>
+        {q.rtt !== undefined && <span className="q-rtt">{ms(q.rtt)}</span>}
+      </div>
+      <Spark samples={q.samples} />
+      <div className="q-meta">
+        <span>抖动 {ms(q.jitter)}</span>
+        <span>丢包 {Math.round(q.loss * 100)}%</span>
+        {known.length > 0 && <span>一分钟内最高 {ms(Math.max(...known))}</span>}
+      </div>
+      {(q.route || video) && (
+        <div className="q-meta">
+          {q.route && <span>线路：{q.route}</span>}
+          {video && <span>{video}</span>}
+        </div>
+      )}
+      {hint && <div className="q-hint">{hint}</div>}
     </div>
   )
 }
@@ -371,7 +466,7 @@ function LockPrompt({ lock }: { lock: Lock }) {
         ? '正在锁屏…'
         : lock.phase === 'error'
           ? lock.message
-          : ''
+          : (lock.detail ?? '')
   return (
     <div className="lock-card" role="dialog" aria-label="锁屏">
       <div className={`lock-icon ${lock.phase}`}>{lock.phase === 'done' ? <CheckIcon /> : <LockIcon />}</div>

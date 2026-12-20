@@ -111,6 +111,26 @@ button {
   background: rgba(255, 255, 255, 0.92);
 }
 
+/* 连接一般 / 较差时右上角的小圆点 */
+.ball-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgba(28, 28, 30, 0.95);
+  pointer-events: none;
+}
+
+.ball-dot.fair {
+  background: #ffd60a;
+}
+
+.ball-dot.poor {
+  background: #ff453a;
+}
+
 /* 重新连接中：绕着转的一圈 */
 .ball-spin {
   position: absolute;
@@ -154,6 +174,14 @@ button {
 
 .hd-dot.busy {
   background: #ff9f0a;
+}
+
+.hd-dot.fair {
+  background: #ffd60a;
+}
+
+.hd-dot.poor {
+  background: #ff453a;
 }
 
 .hd-main {
@@ -330,6 +358,104 @@ button {
 
 .danger:hover {
   background: rgba(255, 69, 58, 0.26);
+}
+
+/* ---------- 连接质量 ---------- */
+
+.quality {
+  --q: rgba(235, 235, 245, 0.45);
+  margin: 0 14px 10px;
+  padding: 9px 11px 8px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.quality.good {
+  --q: #30d158;
+}
+
+.quality.fair {
+  --q: #ffd60a;
+}
+
+.quality.poor {
+  --q: #ff453a;
+}
+
+.q-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.bars {
+  flex: none;
+}
+
+.bars rect {
+  fill: rgba(255, 255, 255, 0.16);
+}
+
+.bars rect.on {
+  fill: var(--q);
+}
+
+.q-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.q-rtt {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--q);
+}
+
+.spark {
+  display: block;
+  width: 100%;
+  height: 28px;
+  margin: 6px 0 5px;
+}
+
+.spark polyline {
+  fill: none;
+  stroke: var(--q);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.spark .base {
+  stroke: rgba(255, 255, 255, 0.1);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+
+.spark .lost {
+  fill: rgba(255, 69, 58, 0.6);
+}
+
+.q-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--fg2);
+  font-variant-numeric: tabular-nums;
+}
+
+.q-hint {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--q);
 }
 
 /* ---------- 快捷键 ---------- */

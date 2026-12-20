@@ -173,13 +173,42 @@ export interface OverlayState {
     fps: number
     /** 这台电脑上实际用的显示模式（macOS 上的全屏是 borderless） */
     displayMode: MoonlightOptions['displayMode']
+    quality?: StreamQuality
   }
   lock?: {
     hostId: string
     hostName: string
     phase: 'ask' | 'locking' | 'done' | 'error'
     message?: string
+    /** 没问就结束时说明一下为什么（例如那台电脑自己锁上了） */
+    detail?: string
   }
+}
+
+/** 远程桌面的连接质量（悬浮球面板里显示）：LabRemote 每秒测一次延迟，加上 Moonlight 日志里报告的情况 */
+export interface StreamQuality {
+  /** good 很好；fair 一般；poor 较差；measuring 刚开始测；unreachable 那台电脑不回应测试 */
+  level: 'good' | 'fair' | 'poor' | 'measuring' | 'unreachable'
+  /** 不是「很好」的主要原因 */
+  reason?: 'moonlight' | 'loss' | 'jitter' | 'latency'
+  /** 最近一分钟每秒一次的往返延迟（毫秒）；null 是那一次没有回应（丢包） */
+  samples: (number | null)[]
+  /** 最新一次的延迟（没有回应时没有） */
+  rtt?: number
+  /** 最近 10 秒的平均延迟、抖动（相邻两次相差多少的平均）、最高延迟 */
+  avg?: number
+  jitter?: number
+  peak?: number
+  /** 最近 30 秒没有回应的比例（0～1） */
+  loss: number
+  /** Moonlight 报告网络跟不上（它自己也会在画面上提示降低码率） */
+  moonlightPoor?: boolean
+  /** Moonlight 日志里的实际画面 */
+  video?: { width: number; height: number; fps: number; codec: 'H.264' | 'HEVC' | 'AV1'; tenBit: boolean; yuv444: boolean }
+  /** Moonlight 用的码率（kbps） */
+  bitrate?: number
+  /** 走的哪条线路，例如「校园网」「Tailscale」 */
+  route?: string
 }
 
 /** 「添加电脑」生成的邀请：邀请码发到新电脑上粘贴，配对码在新电脑上输入 */

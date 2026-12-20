@@ -1,14 +1,18 @@
 // 调用本机安装的 Moonlight 客户端：串流、自动配对、列出应用
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { open, type FileHandle } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { homedir } from 'node:os'
 import { EventEmitter } from 'node:events'
+import { StringDecoder } from 'node:string_decoder'
+import type { Readable } from 'node:stream'
 import type { MoonlightOptions, MoonlightStatus, StreamPatch } from '../shared/types'
 import { store } from './store'
 import { submitPin } from './sunshine'
 import { exec, execScript } from './ssh'
-import { ensureFresh, streamAddress } from './routes'
+import { activeRoute, ensureFresh, streamAddress } from './routes'
+import * as quality from './quality'
 
 export const moonlightEvents = new EventEmitter()
 
@@ -117,12 +121,127 @@ async function ensurePaired(hostId: string): Promise<void> {
   pairedHosts.add(hostId)
 }
 
+/** 配对时留下 Moonlight 输出的最后 60 行（出错时显示） */
 function tail(lines: string[], text: string): void {
   for (const l of text.split(/\r?\n/)) {
     if (!l.trim()) continue
     lines.push(l)
     if (lines.length > 60) lines.shift()
   }
+}
+
+/**
+ * Moonlight 的输出：留最后 60 行（很快出错退出时显示原因），每一行也交给连接质量统计（画面格式、网络跟不上）。
+ * Mac 上的正式版 Moonlight 把日志写进文件，输出里只有一句「Redirecting log output to 文件」：接着读那个文件
+ */
+class MoonlightOutput {
+  readonly lines: string[] = []
+  private file: { path: string; fh?: FileHandle; offset: number; decoder: StringDecoder; rest: string } | null = null
+  private timer: NodeJS.Timeout | null = null
+  private reading: Promise<void> = Promise.resolve()
+  private closed = false
+  private closing: Promise<void> | null = null
+  /** 每一路输出：读完时的 Promise，和把最后半行交出去的函数 */
+  private ends: Promise<void>[] = []
+  private flushers: (() => void)[] = []
+
+  constructor(private readonly hostId: string) {}
+
+  private line(l: string): void {
+    if (!l.trim()) return
+    this.lines.push(l)
+    if (this.lines.length > 60) this.lines.shift()
+    quality.logLine(this.hostId, l)
+    const m = /Redirecting log output to (.+?)\s*$/.exec(l)
+    if (m && !this.file && !this.closed) {
+      this.file = { path: m[1], offset: 0, decoder: new StringDecoder('utf8'), rest: '' }
+      this.timer = setInterval(() => void this.readFile(), 1000)
+    }
+  }
+
+  /** 按行读一路输出（stdout、stderr 各一路） */
+  attach(stream: Readable | null): void {
+    if (!stream) return
+    const decoder = new StringDecoder('utf8')
+    let rest = ''
+    let done = false
+    const flush = (): void => {
+      if (done) return
+      done = true
+      this.line(rest + decoder.end())
+      rest = ''
+    }
+    stream.on('data', (d: Buffer) => {
+      if (done) return
+      const parts = (rest + decoder.write(d)).split(/\r?\n/)
+      rest = parts.pop() ?? ''
+      for (const p of parts) this.line(p)
+      if (rest.length > 8192) {
+        this.line(rest)
+        rest = ''
+      }
+    })
+    stream.on('end', flush)
+    this.flushers.push(flush)
+    this.ends.push(
+      new Promise<void>((resolve) => {
+        stream.once('end', () => resolve())
+        stream.once('close', () => resolve())
+        stream.once('error', () => resolve())
+      })
+    )
+  }
+
+  private readFile(): Promise<void> {
+    this.reading = this.reading.then(async () => {
+      const f = this.file
+      if (!f) return
+      try {
+        f.fh ??= await open(f.path, 'r')
+        const buf = Buffer.alloc(64 * 1024)
+        for (;;) {
+          const { bytesRead } = await f.fh.read(buf, 0, buf.length, f.offset)
+          if (!bytesRead) break
+          f.offset += bytesRead
+          const parts = (f.rest + f.decoder.write(buf.subarray(0, bytesRead))).split(/\r?\n/)
+          f.rest = parts.pop() ?? ''
+          for (const p of parts) this.line(p)
+          if (bytesRead < buf.length) break
+        }
+      } catch {
+        // 文件还没建好或者读不了：下次再试
+      }
+    })
+    return this.reading
+  }
+
+  /** 进程退出了：把输出和日志文件里剩下的读完再关掉 */
+  close(): Promise<void> {
+    this.closing ??= this.finish()
+    return this.closing
+  }
+
+  private async finish(): Promise<void> {
+    // 进程退出的消息可能比最后几行输出先到：等输出读完（最多半秒，Flatpak 沙盒里的进程可能还拿着输出不放）
+    await Promise.race([Promise.all(this.ends), new Promise((r) => setTimeout(r, 500))])
+    for (const f of this.flushers) f()
+    this.closed = true
+    if (this.timer) clearInterval(this.timer)
+    await this.readFile()
+    const f = this.file
+    if (!f) return
+    this.line(f.rest + f.decoder.end())
+    f.rest = ''
+    await f.fh?.close().catch(() => {})
+  }
+}
+
+/** 串流走的哪条线路（悬浮球的连接质量里显示） */
+function routeName(hostId: string): string | undefined {
+  const h = store.getHost(hostId)
+  const explicit = h.moonlight.host?.trim()
+  if (explicit && explicit !== h.host) return '单独设置的地址'
+  return activeRoute(hostId)?.label
 }
 
 /**
@@ -159,7 +278,7 @@ interface StreamSession {
   restarted?: boolean
   /** Flatpak 版：Moonlight 在沙盒里，child 是外面的 flatpak / bwrap 进程 */
   flatpak: boolean
-  lines: string[]
+  out: MoonlightOutput
 }
 
 /** 远程桌面结束（换设置重新连接不算） */
@@ -254,18 +373,28 @@ function stopProcess(child: ChildProcess, flatpak = false): void {
 async function launch(hostId: string, app: string, restarted = false): Promise<StreamSession> {
   const [cmd, ...prefix] = await requireMoonlight()
   const h = store.getHost(hostId)
-  const args = [...prefix, 'stream', await moonlightHost(hostId), app, ...optionArgs(h.moonlight)]
-  const lines: string[] = []
+  const target = await moonlightHost(hostId)
+  const args = [...prefix, 'stream', target, app, ...optionArgs(h.moonlight)]
+  // 连接质量：测 Moonlight 连的同一个地址；换设置重新连接时接着测，Moonlight 报告的情况从头算
+  quality.startWatch(hostId, target.replace(/^\[(.*)\]$/, '$1'), routeName(hostId))
+  quality.newProcess(hostId)
+  const out = new MoonlightOutput(hostId)
   const child = spawn(cmd, args, { detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false })
-  child.stdout?.on('data', (d: Buffer) => tail(lines, d.toString()))
-  child.stderr?.on('data', (d: Buffer) => tail(lines, d.toString()))
-  await new Promise<void>((resolve, reject) => {
-    child.once('error', (e) => reject(new Error(`启动 Moonlight 失败：${e.message}`)))
-    child.once('spawn', () => resolve())
-  })
+  out.attach(child.stdout)
+  out.attach(child.stderr)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', (e) => reject(new Error(`启动 Moonlight 失败：${e.message}`)))
+      child.once('spawn', () => resolve())
+    })
+  } catch (e) {
+    if (!restarted) quality.stopWatch(hostId)
+    void out.close()
+    throw e
+  }
   // 之后的错误（例如结束进程失败）不影响什么，但不能没人接
   child.on('error', () => {})
-  const s: StreamSession = { hostId, app, child, startedAt: Date.now(), restarted, flatpak: basename(cmd) === 'flatpak', lines }
+  const s: StreamSession = { hostId, app, child, startedAt: Date.now(), restarted, flatpak: basename(cmd) === 'flatpak', out }
   sessions.set(hostId, s)
   child.on('exit', (code) => void onExit(s, code))
   child.unref()
@@ -273,6 +402,8 @@ async function launch(hostId: string, app: string, restarted = false): Promise<S
 }
 
 async function onExit(s: StreamSession, code: number | null): Promise<void> {
+  // Mac 上 Moonlight 的日志在文件里：出错的原因要读完才知道
+  await s.out.close()
   if (sessions.get(s.hostId) !== s) return
   if (s.stopping === 'restart') {
     // 等 Sunshine 把上一个连接收完尾，再用新设置连接
@@ -290,6 +421,7 @@ async function onExit(s: StreamSession, code: number | null): Promise<void> {
       } else moonlightEvents.emit('session', { hostId: s.hostId, phase: 'running' })
     } catch (e) {
       if (sessions.get(s.hostId) === s) sessions.delete(s.hostId)
+      quality.stopWatch(s.hostId)
       const error = `重新连接失败：${(e as Error).message}`
       moonlightEvents.emit('state', { hostId: s.hostId, running: false, error })
       moonlightEvents.emit('ended', { hostId: s.hostId, neverConnected: false } satisfies StreamEnded)
@@ -297,10 +429,11 @@ async function onExit(s: StreamSession, code: number | null): Promise<void> {
     return
   }
   sessions.delete(s.hostId)
+  quality.stopWatch(s.hostId)
   // 很快就退出且返回码非 0，通常是没配对或连不上（自己断开的不算）
   const failed = !s.stopping && code !== 0 && Date.now() - s.startedAt < 8000
   if (failed) pairedHosts.delete(s.hostId)
-  moonlightEvents.emit('state', { hostId: s.hostId, running: false, code, error: failed ? s.lines.slice(-15).join('\n') : undefined })
+  moonlightEvents.emit('state', { hostId: s.hostId, running: false, code, error: failed ? s.out.lines.slice(-15).join('\n') : undefined })
   moonlightEvents.emit('ended', { hostId: s.hostId, neverConnected: failed && !s.restarted } satisfies StreamEnded)
 }
 
