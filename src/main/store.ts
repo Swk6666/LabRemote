@@ -41,6 +41,9 @@ export interface FullConfig {
 interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword'> {
   syncPasswordEnc?: string
   syncPasswordPlain?: string
+  /** 本机通过一键配置写入的 Sunshine 账号（未加入「我的设备」前先暂存在本机，开启共享时自动带入） */
+  localSunshineCredsEnc?: string
+  localSunshineCredsPlain?: string
   /** 上次同步时双方一致的 updatedAt */
   syncedUpdatedAt?: number
 }
@@ -285,7 +288,14 @@ class Store extends EventEmitter {
 
   // ---------- 本机设置 ----------
   getSettings(): LocalSettings {
-    const { syncPasswordEnc, syncPasswordPlain, syncedUpdatedAt: _s, ...rest } = this.settings
+    const {
+      syncPasswordEnc,
+      syncPasswordPlain,
+      localSunshineCredsEnc: _lse,
+      localSunshineCredsPlain: _lsp,
+      syncedUpdatedAt: _s,
+      ...rest
+    } = this.settings
     return { ...rest, hasSyncPassword: !!(syncPasswordEnc || syncPasswordPlain) }
   }
 
@@ -319,6 +329,44 @@ class Store extends EventEmitter {
       this.updateSettings({ syncPasswordEnc: safeStorage.encryptString(pw).toString('base64'), syncPasswordPlain: undefined })
     } else {
       this.updateSettings({ syncPasswordPlain: pw, syncPasswordEnc: undefined })
+    }
+  }
+
+  getLocalSunshineCreds(): { username: string; password: string } | undefined {
+    const s = this.settings
+    let raw: string | undefined
+    if (s.localSunshineCredsEnc) {
+      try {
+        raw = safeStorage.decryptString(Buffer.from(s.localSunshineCredsEnc, 'base64'))
+      } catch {
+        return undefined
+      }
+    } else {
+      raw = s.localSunshineCredsPlain
+    }
+    if (!raw) return undefined
+    try {
+      const parsed = JSON.parse(raw) as { username?: string; password?: string }
+      if (parsed.username && parsed.password) return { username: parsed.username, password: parsed.password }
+    } catch {
+      /* ignore */
+    }
+    return undefined
+  }
+
+  setLocalSunshineCreds(creds: { username: string; password: string } | null): void {
+    if (!creds) {
+      this.updateSettings({ localSunshineCredsEnc: undefined, localSunshineCredsPlain: undefined })
+      return
+    }
+    const raw = JSON.stringify(creds)
+    if (safeStorage.isEncryptionAvailable()) {
+      this.updateSettings({
+        localSunshineCredsEnc: safeStorage.encryptString(raw).toString('base64'),
+        localSunshineCredsPlain: undefined
+      })
+    } else {
+      this.updateSettings({ localSunshineCredsPlain: raw, localSunshineCredsEnc: undefined })
     }
   }
 }

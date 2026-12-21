@@ -21,6 +21,7 @@ import type {
   Snippet,
   SshKeyInfo,
   StreamPatch,
+  SunshineInstallProgress,
   SystemStats,
   TermOpenOptions,
   TermOpenResult,
@@ -171,6 +172,11 @@ export interface Api {
     /** 开启本机的 SSH 服务（会弹出系统的管理员授权），返回说明 */
     enableSsh(): Promise<string>
     verifySunshine(user: string, password: string): Promise<boolean>
+    /** 一键写入/初始化本机 Sunshine 网页账号并重启服务（绕开浏览器欢迎页卡住，留空则自动生成随机账号） */
+    setupSunshine(opts?: { username?: string; password?: string }): Promise<string>
+    /** 自动下载安装本机 Sunshine（Ubuntu/Debian 或 Windows）并初始化账号启动 */
+    installSunshine(opts?: { username?: string; password?: string }): Promise<string>
+    onSunshineProgress(cb: (p: SunshineInstallProgress) => void): Unsubscribe
     openSunshineWeb(): Promise<void>
     sunshineDownload(): Promise<void>
     /** 一键「让其他电脑控制这台」：开 SSH 服务 → 授权密钥 → 加入我的设备 */
@@ -185,8 +191,14 @@ export interface Api {
     tailscaleDownload(): Promise<void>
     /** 一键配置 Clash Verge Rev 与内网 / Tailscale 共存（自动备份与校验） */
     fixClashVergeTun(): Promise<string>
-    /** 一键傻瓜式配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/自启服务 + 同步） */
-    setupMesh(opts?: { peers?: string[]; forceReconfigure?: boolean }): Promise<string>
+    /** 一键傻瓜式配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/自启服务 + Sunshine 自动安装/初始化 + 同步） */
+    setupMesh(opts?: {
+      peers?: string[]
+      forceReconfigure?: boolean
+      installSunshine?: boolean
+      sunshineUser?: string
+      sunshinePassword?: string
+    }): Promise<string>
     /** 保存自定义 EasyTier 引导节点列表（留空恢复内置国内公共节点，随配置同步） */
     setMeshPeers(peers: string[]): Promise<void>
     onMeshProgress(cb: (p: MeshSetupProgress) => void): Unsubscribe

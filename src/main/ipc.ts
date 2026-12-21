@@ -293,6 +293,14 @@ export function registerIpc(): void {
   handle('device:authorizeKey', () => device.authorizeKey())
   handle('device:enableSsh', () => device.enableSsh())
   handle('device:verifySunshine', (_e, user: string, password: string) => device.verifySunshine(user, password))
+  handle('device:setupSunshine', async (_e, opts?: { username?: string; password?: string }) => {
+    const r = await device.setupSunshineCreds(opts ?? {})
+    return r.message
+  })
+  handle('device:installSunshine', async (_e, opts?: { username?: string; password?: string }) => {
+    const r = await device.installSunshine(opts ?? {})
+    return r.message
+  })
   handle('device:openSunshineWeb', () => device.openSunshineWeb())
   handle('device:sunshineDownload', () => shell.openExternal(device.sunshineDownloadUrl()))
   handle('device:enableControl', (_e, opts: device.ShareOptions) => device.enableControl(opts ?? {}))
@@ -344,6 +352,7 @@ export function registerIpc(): void {
   sync.syncEvents.on('status', (m: string) => broadcast('sync:status', m))
   peersync.peerEvents.on('status', (m: string) => broadcast('sync:status', m))
   installEvents.on('progress', (p) => broadcast('moonlight:installProgress', p))
+  device.sunshineInstallEvents.on('progress', (p) => broadcast('device:sunshineProgress', p))
   mesh.meshEvents.on('progress', (p) => broadcast('device:meshProgress', p))
   fwd.forwardEvents.on('changed', (l) => broadcast('forward:changed', l))
   transfers.transferEvents.on('update', (j) => broadcast('transfer:update', j))

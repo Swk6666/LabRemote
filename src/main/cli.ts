@@ -34,7 +34,7 @@ function readCtl(): CtlInfo | null {
   }
 }
 
-function rpc<T = unknown>(ctl: CtlInfo, method: string, params: Record<string, unknown> = {}): Promise<T> {
+function rpc<T = unknown>(ctl: CtlInfo, method: string, params: Record<string, unknown> = {}, timeoutMs = 130_000): Promise<T> {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({ method, params })
     const req = http.request(
@@ -63,7 +63,7 @@ function rpc<T = unknown>(ctl: CtlInfo, method: string, params: Record<string, u
         })
       }
     )
-    req.setTimeout(130000, () => req.destroy(new Error('等待 LabRemote 响应超时')))
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('等待 LabRemote 响应超时')))
     req.on('error', (e) => reject(e))
     req.end(body)
   })
@@ -132,7 +132,9 @@ function help(): void {
   doctor                       检查本机 SSH / Sunshine / Tailscale / EasyTier / 代理 TUN 状态
   tailscale up | proxy         启动本机 Tailscale / 为 Linux tailscaled 配置代理
   tun fix                      一键配置 Clash Verge TUN 共存（自动备份，保留原有置顶规则）
-  mesh setup                   一键傻瓜式配置跨网直连（Clash TUN 共存 + EasyTier 下载/加密组网/自启）
+  mesh setup [--no-sunshine]   一键傻瓜式配置跨网直连（Clash TUN 共存 + EasyTier + 桌面端自动装/配 Sunshine）
+  sunshine install [用户 密码]  自动下载安装 Sunshine（Ubuntu/Debian & Windows）并初始化账号启动
+  sunshine setup [用户 密码]    一键写入/初始化本机 Sunshine 网页账号并重启（绕开网页欢迎页）
   sync                         立即同步配置
   ssh-config                   刷新 ~/.ssh/config
   open                         唤起 LabRemote 图形界面`)
@@ -158,7 +160,7 @@ function parseArgs(argv: string[]): ParsedArgs {
         flags[a.slice(2, eq)] = a.slice(eq + 1)
       } else {
         const k = a.slice(2)
-        if (['json', 'launch', 'help'].includes(k)) {
+        if (['json', 'launch', 'help', 'no-sunshine'].includes(k)) {
           flags[k] = true
         } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
           flags[k] = argv[++i]
@@ -432,13 +434,56 @@ async function main(): Promise<void> {
   if (cmd === 'mesh') {
     const sub = positional[1] || 'setup'
     if (sub === 'setup') {
-      if (!asJson) console.error(c.dim('正在一键配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/启动服务）...'))
-      const r = await rpc<{ message: string; status: unknown; clashFixed: boolean }>(ctl, 'mesh.setup', {})
+      const noSunshine = !!flags['no-sunshine']
+      if (!asJson) {
+        console.error(
+          c.dim(
+            noSunshine
+              ? '正在一键配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/启动服务）...'
+              : '正在一键配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/启动服务 + Sunshine 安装/初始化）...'
+          )
+        )
+      }
+      const r = await rpc<{ message: string; status: unknown; clashFixed: boolean }>(
+        ctl,
+        'mesh.setup',
+        { installSunshine: !noSunshine },
+        420_000
+      )
       if (asJson) console.log(JSON.stringify(r, null, 2))
       else console.log(c.green(r.message))
       return
     }
-    throw new Error('用法：labremote mesh setup')
+    throw new Error('用法：labremote mesh setup [--no-sunshine]')
+  }
+
+  if (cmd === 'sunshine') {
+    const sub = positional[1] || 'setup'
+    if (sub === 'install') {
+      if (!asJson) console.error(c.dim('正在自动下载安装 Sunshine 并初始化账号（可能需要管理员授权）...'))
+      const r = await rpc<{ username: string; installed: boolean; message: string }>(
+        ctl,
+        'device.installSunshine',
+        {
+          username: positional[2],
+          password: positional[3]
+        },
+        420_000
+      )
+      if (asJson) console.log(JSON.stringify(r, null, 2))
+      else console.log(c.green(r.message))
+      return
+    }
+    if (sub === 'setup') {
+      const r = await rpc<{ username: string; message: string }>(ctl, 'device.setupSunshine', {
+        username: positional[2],
+        password: positional[3]
+      })
+      if (asJson) console.log(JSON.stringify(r, null, 2))
+      else console.log(c.green(r.message))
+      return
+    }
+    throw new Error('用法：labremote sunshine install [用户名 密码] | setup [用户名 密码]')
   }
 
   if (cmd === 'sync') {

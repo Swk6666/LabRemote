@@ -1,6 +1,6 @@
 // 设置 →「本机」：一键让其他电脑控制这台；「添加电脑」把其他电脑加进来；用邀请码加入
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { OS_LABEL, type DeviceInvite, type LocalDevice, type MeshSetupProgress, type RouteKind } from '../../../shared/types'
+import { OS_LABEL, type DeviceInvite, type LocalDevice, type MeshSetupProgress, type RouteKind, type SunshineInstallProgress } from '../../../shared/types'
 import { api, errMsg, formatBytes, formatTime } from '../api'
 import { useApp } from '../context'
 import { ROUTE_COLOR, ROUTE_ICON } from '../hostStatus'
@@ -62,6 +62,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
   const [showJoin, setShowJoin] = useState(false)
   const [justEnabled, setJustEnabled] = useState(false)
   const [meshProg, setMeshProg] = useState<MeshSetupProgress | null>(null)
+  const [sunProg, setSunProg] = useState<SunshineInstallProgress | null>(null)
   const [showMeshAdv, setShowMeshAdv] = useState(false)
   const [meshPeersText, setMeshPeersText] = useState((config.meshPeers ?? []).join('\n'))
 
@@ -70,6 +71,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
   }, [config.meshPeers])
 
   useEffect(() => api.device.onMeshProgress((p) => setMeshProg(p)), [])
+  useEffect(() => api.device.onSunshineProgress((p) => setSunProg(p)), [])
 
   const load = useCallback(async () => {
     setChecking(true)
@@ -102,6 +104,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
   const tunOk = !d.proxyTun?.detected || d.proxyTun.compatible
   const meshReady = !!et?.running && !!et.groupMatched && tunOk
   const meshBusy = !!meshProg && meshProg.phase !== 'done' && meshProg.phase !== 'error'
+  const sunBusy = !!sunProg && sunProg.phase !== 'done' && sunProg.phase !== 'error'
   const others = config.hosts.filter((h) => h.deviceId && h.deviceId !== settings.deviceId)
   const shareOpts = () => ({ name: name.trim() || undefined, sunshineUser: sunUser.trim() || undefined, sunshinePassword: sunPass || undefined })
 
@@ -112,6 +115,11 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
     }
     if (!et?.installed) tips.push('自动下载并安装 EasyTier')
     tips.push('按设备组密钥生成加密组网配置，并弹出一次系统管理员密码框启动开机自启服务')
+    if (d.sunshine.installed && !d.sunshine.hasAccount && (!d.sunshine.initialized || (sunUser.trim() && sunPass))) {
+      tips.push(sunUser.trim() && sunPass ? '用填写的账号写入 Sunshine 并重启服务' : '自动初始化 Sunshine 账号并重启服务（无需打开浏览器网页）')
+    } else if (!d.sunshine.installed && d.sunshine.canAutoInstall && d.sunshine.hasDesktop) {
+      tips.push('检测到图形桌面且未安装 Sunshine，自动下载安装并初始化远程桌面账号（会再弹一次管理员授权）')
+    }
     if (
       !(await confirm(`将在本机执行一键跨网直连配置：\n• ${tips.join('\n• ')}\n\n是否继续？`, {
         okText: '开始配置'
@@ -120,7 +128,12 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
       return
     setMeshProg({ phase: 'clash', message: '准备开始配置…' })
     try {
-      const msg = await api.device.setupMesh({ forceReconfigure })
+      const msg = await api.device.setupMesh({
+        forceReconfigure,
+        sunshineUser: sunUser.trim() || undefined,
+        sunshinePassword: sunPass || undefined
+      })
+      setSunPass('')
       toast(msg, 'ok')
       await load()
     } catch (e) {
@@ -170,17 +183,17 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
             <input className="input" value={name} placeholder={d.shared ? '不改就留空' : d.hostname} onChange={(e) => setName(e.target.value)} />
           </Field>
           <div />
-          {(d.sunshine.running || d.sunshine.hasAccount) && (
+          {(d.sunshine.installed || d.sunshine.running || d.sunshine.hasAccount) && (
             <>
-              <Field label="Sunshine 网页用户名" hint="填了以后，其他电脑点「远程桌面」会自动配对">
-                <input className="input" value={sunUser} placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : '例如 admin'} onChange={(e) => setSunUser(e.target.value)} />
+              <Field label="Sunshine 网页用户名" hint="留空且未初始化时会自动生成并写入 Sunshine；填了新账号密码也会直接写入，不用去浏览器网页折腾">
+                <input className="input" value={sunUser} placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : '留空自动生成，或填 admin'} onChange={(e) => setSunUser(e.target.value)} />
               </Field>
               <Field label="Sunshine 网页密码">
                 <input
                   className="input"
                   type="password"
                   value={sunPass}
-                  placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : ''}
+                  placeholder={d.sunshine.hasAccount ? '已保存，不改就留空' : '留空自动生成'}
                   onChange={(e) => setSunPass(e.target.value)}
                 />
               </Field>
@@ -293,7 +306,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
           </button>
         </div>
         <p className="muted small">
-          在仅有 Clash Verge 的电脑上点一下即可完成全部跨网设置（控制端和被控端各点一次）：自动配置 Clash Verge TUN 共存（保留你原有的置顶自定义规则）、下载安装 EasyTier、用「我的设备」密钥加密组网并设为开机自启。
+          在仅有 Clash Verge 的电脑上点一下即可完成全部跨网设置（控制端和被控端各点一次）：自动配置 Clash Verge TUN 共存（保留你原有的置顶自定义规则）、下载安装 EasyTier、用「我的设备」密钥加密组网并设为开机自启；带图形桌面的 Ubuntu/Debian 或 Windows 还会自动安装并初始化 Sunshine 远程桌面账号，无需去浏览器配网页。
         </p>
         {!config.inDeviceGroup && (
           <div className="notice">
@@ -308,7 +321,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
         {meshProg && (
           <div className={`notice ${meshProg.phase === 'error' ? 'error' : ''}`}>
             {meshProg.message}
-            {meshProg.phase === 'download' && meshProg.received ? (
+            {(meshProg.phase === 'download' || meshProg.phase === 'sunshine') && meshProg.received ? (
               <span className="mono">
                 {' '}
                 ({formatBytes(meshProg.received)}
@@ -424,29 +437,104 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
           </Check>
 
           <Check
-            ok={d.sunshine.running}
+            ok={d.sunshine.running && d.sunshine.hasAccount}
             warn
             title="远程桌面（Sunshine）"
             detail={
-              d.sunshine.running
-                ? d.sunshine.hasAccount
+              sunBusy && sunProg ? (
+                <>
+                  {sunProg.message}
+                  {sunProg.phase === 'download' && sunProg.received ? (
+                    <span className="mono">
+                      {' '}
+                      ({formatBytes(sunProg.received)}
+                      {sunProg.total ? ` / ${formatBytes(sunProg.total)}` : ''})
+                    </span>
+                  ) : null}
+                </>
+              ) : d.sunshine.running ? (
+                d.sunshine.hasAccount
                   ? '正在运行，已保存网页账号：其他电脑可以一键配对'
-                  : '正在运行。在上面填上 Sunshine 网页的登录账号，其他电脑就能自动配对'
-                : d.sunshine.installed
-                  ? '已安装，但没有运行：打开 Sunshine 后再检测'
-                  : `没有安装：只用终端和文件的话可以不装。要远程桌面就装上 Sunshine${d.os === 'macos' ? '（macOS 上需要允许屏幕录制和辅助功能）' : ''}`
+                  : d.sunshine.initialized
+                    ? '正在运行。在上面填好 Sunshine 网页账号点保存，或点右侧「一键重设账号」直接写入'
+                    : '正在运行但还没设置网页账号：点右侧「一键初始化账号」自动配好（无需打开浏览器网页）'
+              ) : d.sunshine.installed ? (
+                '已安装，但没有运行：点右侧「一键初始化账号」会自动写好账号并启动 Sunshine'
+              ) : d.sunshine.canAutoInstall ? (
+                '没有安装：只用终端和文件的话可以不装。要远程桌面点右侧「一键安装并初始化」，自动下载匹配本机系统的安装包并配好账号'
+              ) : (
+                `没有安装：只用终端和文件的话可以不装。要远程桌面就装上 Sunshine${d.os === 'macos' ? '（macOS 上需要允许屏幕录制和辅助功能）' : ''}`
+              )
             }
           >
-            {d.sunshine.running ? (
-              <AsyncButton className="small" onClick={() => api.device.openSunshineWeb()}>
-                管理页
-              </AsyncButton>
-            ) : (
-              !d.sunshine.installed && (
-                <AsyncButton className="small" onClick={() => api.device.sunshineDownload()}>
-                  下载 Sunshine
+            {d.sunshine.installed ? (
+              <>
+                {(!d.sunshine.running || !d.sunshine.hasAccount || !!(sunUser.trim() && sunPass)) && (
+                  <AsyncButton
+                    className="small primary"
+                    title="停止 Sunshine → 修复权限 → 执行 sunshine --creds 写入账号 → 重启并保存（绕开浏览器欢迎页卡住）"
+                    onClick={async () => {
+                      const hasInput = !!(sunUser.trim() && sunPass)
+                      if (
+                        !hasInput &&
+                        d.sunshine.initialized &&
+                        !(await confirm('本机 Sunshine 已有账号。现在留空将生成新的随机账号并覆盖原 Sunshine 网页密码（不影响 Moonlight 正常使用，且自动保存到 LabRemote）。是否继续？', {
+                          okText: '生成并重设'
+                        }))
+                      )
+                        return
+                      const msg = await api.device.setupSunshine(hasInput ? { username: sunUser.trim(), password: sunPass } : {})
+                      setSunPass('')
+                      toast(msg, 'ok')
+                      await load()
+                    }}
+                  >
+                    {sunUser.trim() && sunPass ? '写入所填账号' : d.sunshine.initialized ? '一键重设账号' : '一键初始化账号'}
+                  </AsyncButton>
+                )}
+                {d.sunshine.running && (
+                  <AsyncButton className="small" onClick={() => api.device.openSunshineWeb()}>
+                    管理页
+                  </AsyncButton>
+                )}
+              </>
+            ) : d.sunshine.canAutoInstall ? (
+              <>
+                <AsyncButton
+                  className="small primary"
+                  disabled={sunBusy || meshBusy}
+                  title="自动下载匹配本机的 Sunshine 安装包（Ubuntu/Debian .deb 或 Windows .msi）→ 管理员授权安装 → 自动初始化网页账号并启用自启服务"
+                  onClick={async () => {
+                    const hasInput = !!(sunUser.trim() && sunPass)
+                    if (
+                      !(await confirm(
+                        `将在本机自动下载并安装 Sunshine，完成后自动${hasInput ? `写入所填账号（${sunUser.trim()}）` : '生成随机网页账号'}并启动自启服务。\n\n安装过程会弹出一次系统管理员授权窗口，是否继续？`,
+                        { okText: '一键安装' }
+                      ))
+                    )
+                      return
+                    setSunProg({ phase: 'download', message: '准备下载 Sunshine…' })
+                    try {
+                      const msg = await api.device.installSunshine(hasInput ? { username: sunUser.trim(), password: sunPass } : {})
+                      setSunPass('')
+                      toast(msg, 'ok')
+                      await load()
+                    } catch (e) {
+                      setSunProg({ phase: 'error', message: errMsg(e) })
+                      throw e
+                    }
+                  }}
+                >
+                  一键安装并初始化
                 </AsyncButton>
-              )
+                <AsyncButton className="small ghost" onClick={() => api.device.sunshineDownload()}>
+                  手动下载
+                </AsyncButton>
+              </>
+            ) : (
+              <AsyncButton className="small" onClick={() => api.device.sunshineDownload()}>
+                下载 Sunshine
+              </AsyncButton>
             )}
           </Check>
 

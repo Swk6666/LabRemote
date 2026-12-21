@@ -115,7 +115,22 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
     case 'mesh.setup':
       return mesh.setupOneClickMesh({
         peers: Array.isArray(params.peers) ? params.peers.map(String) : undefined,
-        forceReconfigure: params.forceReconfigure !== false
+        forceReconfigure: params.forceReconfigure !== false,
+        installSunshine: params.installSunshine !== false,
+        sunshineUser: typeof params.sunshineUser === 'string' ? params.sunshineUser : undefined,
+        sunshinePassword: typeof params.sunshinePassword === 'string' ? params.sunshinePassword : undefined
+      })
+
+    case 'device.setupSunshine':
+      return device.setupSunshineCreds({
+        username: typeof params.username === 'string' ? params.username : undefined,
+        password: typeof params.password === 'string' ? params.password : undefined
+      })
+
+    case 'device.installSunshine':
+      return device.installSunshine({
+        username: typeof params.username === 'string' ? params.username : undefined,
+        password: typeof params.password === 'string' ? params.password : undefined
       })
 
     case 'hosts.list': {

@@ -15,7 +15,18 @@ import { net } from 'electron'
 import type { LocalEasyTierStatus, MeshSetupProgress } from '../shared/types'
 import { store } from './store'
 import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunStatus } from './network-helper'
-import { deviceId, refresh as refreshDevice } from './device'
+import {
+  canAutoInstallSunshine,
+  deviceId,
+  ensureSunshineRunningIfInstalled,
+  hasGraphicalDesktop,
+  installSunshine,
+  ownHost,
+  refresh as refreshDevice,
+  setupSunshineCreds,
+  sunshineHasLocalCreds,
+  sunshineInstalled
+} from './device'
 import { syncAll as peerSyncAll } from './peersync'
 
 export const meshEvents = new EventEmitter()
@@ -417,6 +428,11 @@ export interface MeshSetupOptions {
   peers?: string[]
   /** 是否覆盖已有的非设备组 EasyTier 配置（默认 true：确保所有设备在同一组网里自动互通） */
   forceReconfigure?: boolean
+  /** 检测到图形桌面且未安装 Sunshine 时是否顺手自动下载安装并初始化（默认 true） */
+  installSunshine?: boolean
+  /** 可选：顺手用 sunshine --creds 设置本机 Sunshine 网页账号 */
+  sunshineUser?: string
+  sunshinePassword?: string
 }
 
 let runningSetup: Promise<{ status: LocalEasyTierStatus; clashFixed: boolean; message: string }> | null = null
@@ -503,7 +519,44 @@ async function doSetup(opts: MeshSetupOptions): Promise<{ status: LocalEasyTierS
     }
     status.groupMatched = isLocalEasyTierGroupMatched()
 
-    // 第 5 步：刷新本机地址并同步给设备组里的其他电脑
+    // 第 5 步：Sunshine 自动安装（仅图形桌面且支持自动安装时）+ 账号初始化
+    let sunshineInstalledNow = false
+    let sunshineConfigured = false
+    let sunshineNote = ''
+    if (await sunshineInstalled()) {
+      const own = ownHost()
+      if (opts.sunshineUser?.trim() && opts.sunshinePassword) {
+        progress({ phase: 'sunshine', message: '正在写入 Sunshine 网页账号并重启服务…' })
+        await setupSunshineCreds({ username: opts.sunshineUser, password: opts.sunshinePassword })
+        sunshineConfigured = true
+      } else if (!(own?.sunshine.username && own.sunshine.password) && !store.getLocalSunshineCreds()) {
+        const hasCreds = await sunshineHasLocalCreds().catch(() => true)
+        if (!hasCreds) {
+          progress({ phase: 'sunshine', message: '检测到全新 Sunshine，正在自动初始化账号并启动服务…' })
+          await setupSunshineCreds().then(() => {
+            sunshineConfigured = true
+          }).catch(() => {})
+        } else {
+          await ensureSunshineRunningIfInstalled().catch(() => false)
+        }
+      } else {
+        await ensureSunshineRunningIfInstalled().catch(() => false)
+      }
+    } else if (opts.installSunshine !== false && canAutoInstallSunshine() && hasGraphicalDesktop()) {
+      try {
+        const r = await installSunshine({
+          username: opts.sunshineUser,
+          password: opts.sunshinePassword,
+          onProgress: (p) => progress({ phase: 'sunshine', received: p.received, total: p.total, message: p.message })
+        })
+        sunshineInstalledNow = r.installed
+        sunshineConfigured = true
+      } catch (e) {
+        sunshineNote = `；Sunshine 自动安装未完成（${e instanceof Error ? e.message : String(e)}），稍后可在下方点「一键安装并初始化」重试`
+      }
+    }
+
+    // 第 6 步：刷新本机地址并同步给设备组里的其他电脑
     await refreshDevice().catch(() => {})
     if (store.getFull().groupKey) {
       await peerSyncAll().catch(() => {})
@@ -511,8 +564,10 @@ async function doSetup(opts: MeshSetupOptions): Promise<{ status: LocalEasyTierS
 
     const parts: string[] = []
     if (clashFixed) parts.push('已配置 Clash Verge TUN 共存')
+    if (sunshineInstalledNow) parts.push('已自动安装并初始化 Sunshine 远程桌面')
+    else if (sunshineConfigured) parts.push('已自动初始化 Sunshine 账号并启动')
     parts.push(status.running && status.ip ? `跨网直连已就绪（${status.ip}）` : '已安装并启动 EasyTier 服务')
-    const message = parts.join('，') + '；在另一台电脑上同样点一下「一键配置跨网直连」即可自动互通'
+    const message = parts.join('，') + sunshineNote + '；在另一台电脑上同样点一下「一键配置跨网直连」即可自动互通'
     progress({ phase: 'done', message })
     return { status, clashFixed, message }
   } catch (e) {

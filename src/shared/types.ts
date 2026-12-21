@@ -252,9 +252,17 @@ export interface MoonlightInstallProgress {
   message?: string
 }
 
-/** 一键配置跨网直连（EasyTier + Clash Verge TUN 共存）的进度 */
+/** 一键安装/初始化本机 Sunshine 的进度 */
+export interface SunshineInstallProgress {
+  phase: 'download' | 'install' | 'setup' | 'done' | 'error'
+  received?: number
+  total?: number
+  message: string
+}
+
+/** 一键配置跨网直连（EasyTier + Clash Verge TUN 共存 + Sunshine 安装/初始化）的进度 */
 export interface MeshSetupProgress {
-  phase: 'clash' | 'download' | 'config' | 'service' | 'sync' | 'done' | 'error'
+  phase: 'clash' | 'download' | 'config' | 'service' | 'sunshine' | 'sync' | 'done' | 'error'
   received?: number
   total?: number
   message: string
@@ -333,7 +341,17 @@ export interface LocalDevice {
     /** Windows 管理员账户的公钥要写到 ProgramData 里，需要管理员权限 */
     needsAdmin: boolean
   }
-  sunshine: { running: boolean; installed: boolean; webPort: number; hasAccount: boolean }
+  sunshine: {
+    running: boolean
+    installed: boolean
+    webPort: number
+    hasAccount: boolean
+    initialized?: boolean
+    /** 当前系统是否支持自动下载并安装 Sunshine（Ubuntu/Debian 或 Windows） */
+    canAutoInstall?: boolean
+    /** 当前电脑是否检测到图形桌面环境 */
+    hasDesktop?: boolean
+  }
   moonlight: boolean
   /** 本机 Tailscale 状态（跨网连接） */
   tailscale?: LocalTailscaleStatus

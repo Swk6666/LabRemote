@@ -2,15 +2,16 @@
 // 每台电脑在自己的 LabRemote 里打开一次：检测 SSH 服务和 Sunshine，把同步配置里的密钥授权给本机，
 // 然后把本机（地址、主机指纹、系统、Sunshine 账号）作为一台主机写进同步配置，其他电脑同步后直接能连。
 // 之后本机定时把自己当前的地址写回配置：IP 变了，其他电脑同步后也跟着变。
-import { execFile } from 'node:child_process'
-import { promises as fs, existsSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { promises as fs, existsSync, readFileSync, readdirSync, statSync, accessSync, constants as fsc } from 'node:fs'
 import { homedir, hostname, networkInterfaces, tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import https from 'node:https'
 import { Client } from 'ssh2'
-import { powerMonitor, shell } from 'electron'
-import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE, newId, type HostConfig, type HostOS, type LocalDevice, type RouteKind } from '../shared/types'
+import { net, powerMonitor, shell } from 'electron'
+import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE, newId, type HostConfig, type HostOS, type LocalDevice, type RouteKind, type SunshineInstallProgress } from '../shared/types'
 import { store, type SshKeyFull } from './store'
 import { generateKey } from './keys'
 import { exec, fingerprintOf, sshEvents } from './ssh'
@@ -25,8 +26,13 @@ import { syncLocal } from './peersync'
 
 const SUNSHINE_WEB_PORT = 47990
 const SUNSHINE_STREAM_PORT = 47989
+const SUNSHINE_RELEASE_PAGE = 'https://github.com/SunshineStream/Sunshine/releases/latest'
+const SUNSHINE_RELEASE_API = 'https://api.github.com/repos/SunshineStream/Sunshine/releases/latest'
+const SUNSHINE_IDLE_TIMEOUT_MS = 45_000
 /** 检查地址有没有变的间隔 */
 const REFRESH_MS = 60_000
+
+export const sunshineInstallEvents = new EventEmitter()
 
 export function localOs(): HostOS {
   return process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : 'linux'
@@ -371,16 +377,566 @@ systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd
 }
 
 // ---------- Sunshine ----------
-function sunshineInstalled(): Promise<boolean> {
+async function findSunshineCmd(): Promise<{ bin: string; prefix: string[]; configDir: string; flatpak?: boolean } | null> {
   const os = localOs()
   if (os === 'windows') {
-    const pf = process.env['ProgramFiles'] ?? 'C:\\Program Files'
-    return Promise.resolve(existsSync(join(pf, 'Sunshine', 'sunshine.exe')))
+    for (const pf of [process.env['ProgramFiles'] ?? 'C:\\Program Files', process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)']) {
+      const exe = join(pf, 'Sunshine', 'sunshine.exe')
+      if (existsSync(exe)) return { bin: exe, prefix: [], configDir: join(pf, 'Sunshine', 'config') }
+    }
+    return null
   }
   if (os === 'macos') {
-    if (['/Applications/Sunshine.app', '/opt/homebrew/bin/sunshine', '/usr/local/bin/sunshine'].some((p) => existsSync(p))) return Promise.resolve(true)
+    const cfg = join(homedir(), '.config', 'sunshine')
+    for (const p of ['/Applications/Sunshine.app/Contents/MacOS/sunshine', '/opt/homebrew/bin/sunshine', '/usr/local/bin/sunshine']) {
+      if (existsSync(p)) return { bin: p, prefix: [], configDir: cfg }
+    }
+    const w = await run('sh', ['-c', 'command -v sunshine'], 4000)
+    const found = w.code === 0 ? w.out.trim().split(/\r?\n/)[0] : ''
+    return found ? { bin: found, prefix: [], configDir: cfg } : null
   }
-  return run('sh', ['-c', 'command -v sunshine || flatpak info dev.lizardbyte.app.Sunshine'], 5000).then((r) => r.code === 0)
+  // Linux：优先原生命令，其次 Flatpak
+  const w = await run('sh', ['-c', 'command -v sunshine'], 4000)
+  const native = w.code === 0 ? w.out.trim().split(/\r?\n/)[0] : ['/usr/bin/sunshine', '/usr/local/bin/sunshine'].find((p) => existsSync(p))
+  if (native) return { bin: native, prefix: [], configDir: join(homedir(), '.config', 'sunshine') }
+  const fp = await run('flatpak', ['info', 'dev.lizardbyte.app.Sunshine'], 4000)
+  if (fp.code === 0) {
+    return {
+      bin: 'flatpak',
+      prefix: ['run', 'dev.lizardbyte.app.Sunshine'],
+      configDir: join(homedir(), '.var', 'app', 'dev.lizardbyte.app.Sunshine', 'config', 'sunshine'),
+      flatpak: true
+    }
+  }
+  return null
+}
+
+export function sunshineInstalled(): Promise<boolean> {
+  return findSunshineCmd().then((c) => !!c)
+}
+
+/** 检查本机 Sunshine 是否已经初始化过网页账号（读取 sunshine_state.json 的 username/password 字段） */
+export async function sunshineHasLocalCreds(): Promise<boolean> {
+  const cmd = await findSunshineCmd()
+  const dirs = new Set<string>()
+  if (cmd) dirs.add(cmd.configDir)
+  if (localOs() === 'windows') {
+    const pf = process.env['ProgramFiles'] ?? 'C:\\Program Files'
+    const local = process.env['LOCALAPPDATA'] ?? join(homedir(), 'AppData', 'Local')
+    dirs.add(join(pf, 'Sunshine', 'config'))
+    dirs.add(join(local, 'sunshine'))
+  } else {
+    dirs.add(join(homedir(), '.config', 'sunshine'))
+  }
+  for (const dir of dirs) {
+    const f = join(dir, 'sunshine_state.json')
+    if (!existsSync(f)) continue
+    try {
+      const data = JSON.parse(readFileSync(f, 'utf8')) as { username?: string; password?: string }
+      if (data.username && data.password) return true
+    } catch {
+      /* 权限不足或文件损坏 */
+    }
+  }
+  return false
+}
+
+/** 生成干净的纯字母数字密码（避开 Sunshine 网页和命令行转义坑） */
+export function generateSunshinePassword(len = 16): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  const buf = randomBytes(len)
+  let out = ''
+  for (let i = 0; i < len; i++) out += chars[buf[i] % chars.length]
+  return out
+}
+
+export function dirNeedsOwnershipFix(dir: string, depth = 0): boolean {
+  if (!existsSync(dir)) return false
+  try {
+    accessSync(dir, fsc.W_OK | fsc.R_OK)
+    const uid = typeof process.getuid === 'function' ? process.getuid() : -1
+    const st = statSync(dir)
+    if (uid >= 0 && st.uid !== uid) return true
+    if (st.isDirectory() && depth < 2) {
+      for (const name of readdirSync(dir)) {
+        const p = join(dir, name)
+        accessSync(p, fsc.W_OK | fsc.R_OK)
+        const cst = statSync(p)
+        if (uid >= 0 && cst.uid !== uid) return true
+        if (cst.isDirectory() && dirNeedsOwnershipFix(p, depth + 1)) return true
+      }
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+/**
+ * 一键配置/重设本机 Sunshine 网页账号并重启服务（绕开浏览器欢迎页卡住/证书缓存问题）：
+ * - 停止正在运行的 Sunshine
+ * - Linux 下如果 ~/.config/sunshine 被 root 占用则自动 chown 修复权限
+ * - 执行 `sunshine --creds <username> <password>`（直接参数数组调用，无注入风险）
+ * - 重新启动 Sunshine 并校验 /api/apps 登录通过
+ * - 如果本机已加入「我的设备」，自动把账号同步保存进配置
+ */
+export async function setupSunshineCreds(opts: { username?: string; password?: string } = {}): Promise<{
+  username: string
+  password: string
+  generated: boolean
+  message: string
+}> {
+  const cmd = await findSunshineCmd()
+  if (!cmd) throw new Error('这台电脑还没有安装 Sunshine：请先安装 Sunshine 后再试')
+
+  const generated = !(opts.username?.trim() && opts.password)
+  const username = opts.username?.trim() || 'labremote'
+  const password = opts.password || generateSunshinePassword(16)
+
+  // 如果 Sunshine 正在运行且该账号已经能直接登录，就不折腾重启
+  if (!generated && (await verifySunshine(username, password).catch(() => false))) {
+    store.setLocalSunshineCreds({ username, password })
+    const own = ownHost()
+    if (own) {
+      store.patchHost(own.id, {
+        moonlight: { ...own.moonlight, enabled: true },
+        sunshine: { ...own.sunshine, username, password }
+      })
+    }
+    return { username, password, generated: false, message: 'Sunshine 账号校验通过，已保存' }
+  }
+
+  const os = localOs()
+  if (os === 'linux') {
+    const stopCmd = cmd.flatpak
+      ? 'flatpak kill dev.lizardbyte.app.Sunshine 2>/dev/null || true; pkill -x sunshine 2>/dev/null || true'
+      : 'systemctl --user stop app-dev.lizardbyte.app.Sunshine.service sunshine 2>/dev/null || true; pkill -x sunshine 2>/dev/null || true'
+    await run('sh', ['-c', stopCmd], 10_000)
+    for (let i = 0; i < 15; i++) {
+      if ((await run('pgrep', ['-x', 'sunshine'], 2000)).code !== 0) break
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    if (dirNeedsOwnershipFix(cmd.configDir)) {
+      const u = userInfo().username
+      const q = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`
+      const fix = await run('pkexec', ['chown', '-R', `${u}:${u}`, cmd.configDir], 60_000)
+      if (fix.code !== 0) throw new Error(`修复 ${cmd.configDir} 权限失败（可手动执行 sudo chown -R ${q(u + ':' + u)} ${q(cmd.configDir)}）`)
+    }
+    const setRes = await run(cmd.bin, [...cmd.prefix, '--creds', username, password], 15_000)
+    if (setRes.code !== 0) throw new Error(`写入 Sunshine 账号失败：${setRes.out.trim().slice(-240)}`)
+
+    // 优先通过 systemd --user 启用并启动（首次安装 .deb 后 enable 会顺带建好 sunshine.service 别名和开机自启）；无 user unit 时后台拉起
+    const startCmd = cmd.flatpak
+      ? 'false'
+      : 'systemctl --user daemon-reload 2>/dev/null || true; systemctl --user enable app-dev.lizardbyte.app.Sunshine.service 2>/dev/null || true; systemctl --user start app-dev.lizardbyte.app.Sunshine.service 2>/dev/null || systemctl --user start sunshine 2>/dev/null'
+    const started = await run('sh', ['-c', startCmd], 15_000)
+    if (started.code !== 0) {
+      const child = spawn(cmd.bin, cmd.prefix, { detached: true, stdio: 'ignore' })
+      child.unref()
+    }
+  } else if (os === 'windows') {
+    await runElevatedPowerShell(`  try { Stop-Service -Name SunshineService -Force -ErrorAction SilentlyContinue } catch {}
+  Get-Process -Name sunshine -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 500
+  & ${psq(cmd.bin)} --creds ${psq(username)} ${psq(password)}
+  if ($LASTEXITCODE -ne 0) { throw "sunshine --creds exited with $LASTEXITCODE" }
+  $svc = Get-Service -Name SunshineService -ErrorAction SilentlyContinue
+  if ($svc) { Start-Service -Name SunshineService } else { Start-Process -FilePath ${psq(cmd.bin)} -WindowStyle Hidden }`)
+  } else {
+    // macOS
+    await run('sh', ['-c', 'pkill -x sunshine 2>/dev/null || true'], 6000)
+    for (let i = 0; i < 10; i++) {
+      if ((await run('pgrep', ['-x', 'sunshine'], 2000)).code !== 0) break
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    const setRes = await run(cmd.bin, [...cmd.prefix, '--creds', username, password], 15_000)
+    if (setRes.code !== 0) throw new Error(`写入 Sunshine 账号失败：${setRes.out.trim().slice(-240)}`)
+    if (existsSync('/Applications/Sunshine.app')) {
+      await run('open', ['-g', '-a', 'Sunshine'], 5000)
+    } else {
+      const child = spawn(cmd.bin, cmd.prefix, { detached: true, stdio: 'ignore' })
+      child.unref()
+    }
+  }
+
+  // 等待 Sunshine 网页接口就绪并验证登录（systemd unit 内置 ExecStartPre=/bin/sleep 5，预留 18 秒）
+  let ok = false
+  for (let i = 0; i < 36; i++) {
+    if (await verifySunshine(username, password).catch(() => false)) {
+      ok = true
+      break
+    }
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  if (!ok) {
+    throw new Error('已写入 Sunshine 账号并尝试重启，但等待 Sunshine 接口就绪超时，请确认 Sunshine 已启动后点「重新检测」')
+  }
+
+  store.setLocalSunshineCreds({ username, password })
+  const own = ownHost()
+  if (own) {
+    store.patchHost(own.id, {
+      moonlight: { ...own.moonlight, enabled: true },
+      sunshine: { ...own.sunshine, username, password }
+    })
+  }
+  return {
+    username,
+    password,
+    generated,
+    message: generated
+      ? `已自动初始化 Sunshine 账号（${username}）并重启生效，其他电脑现在可直接一键配对远程桌面`
+      : `已写入 Sunshine 账号（${username}）并重启生效`
+  }
+}
+
+/** 启动已安装但未运行的本机 Sunshine（不修改已有账号） */
+export async function ensureSunshineRunningIfInstalled(): Promise<boolean> {
+  if ((await tcpProbe('127.0.0.1', SUNSHINE_STREAM_PORT, 800)) !== null) return true
+  const cmd = await findSunshineCmd()
+  if (!cmd) return false
+  const os = localOs()
+  if (os === 'linux') {
+    const startCmd = cmd.flatpak
+      ? 'false'
+      : 'systemctl --user daemon-reload 2>/dev/null || true; systemctl --user enable app-dev.lizardbyte.app.Sunshine.service 2>/dev/null || true; systemctl --user start app-dev.lizardbyte.app.Sunshine.service 2>/dev/null || systemctl --user start sunshine 2>/dev/null'
+    const r = await run('sh', ['-c', startCmd], 15_000)
+    if (r.code !== 0) {
+      const child = spawn(cmd.bin, cmd.prefix, { detached: true, stdio: 'ignore' })
+      child.unref()
+    }
+  } else if (os === 'macos') {
+    if (existsSync('/Applications/Sunshine.app')) await run('open', ['-g', '-a', 'Sunshine'], 5000)
+    else {
+      const child = spawn(cmd.bin, cmd.prefix, { detached: true, stdio: 'ignore' })
+      child.unref()
+    }
+  }
+  for (let i = 0; i < 24; i++) {
+    if ((await tcpProbe('127.0.0.1', SUNSHINE_STREAM_PORT, 500)) !== null) return true
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  return false
+}
+
+// ---------- Sunshine 自动安装（Ubuntu/Debian & Windows） ----------
+export interface SunshineReleaseAsset {
+  name: string
+  size: number
+  browser_download_url: string
+}
+
+export interface OsReleaseInfo {
+  id?: string
+  idLike?: string
+  versionId?: string
+  codename?: string
+  ubuntuCodename?: string
+}
+
+const UBUNTU_CODENAME_VER: Record<string, string> = {
+  focal: '20.04',
+  jammy: '22.04',
+  noble: '24.04',
+  oracular: '24.10',
+  plucky: '25.04',
+  questing: '25.10',
+  resolute: '26.04'
+}
+
+export function parseOsRelease(text: string): OsReleaseInfo {
+  const map: Record<string, string> = {}
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([A-Z0-9_]+)=(.*)$/.exec(line.trim())
+    if (!m) continue
+    map[m[1]] = m[2].replace(/^['"]|['"]$/g, '').trim()
+  }
+  return {
+    id: map.ID?.toLowerCase(),
+    idLike: map.ID_LIKE?.toLowerCase(),
+    versionId: map.VERSION_ID,
+    codename: map.VERSION_CODENAME?.toLowerCase(),
+    ubuntuCodename: map.UBUNTU_CODENAME?.toLowerCase()
+  }
+}
+
+function readLocalOsRelease(): OsReleaseInfo {
+  try {
+    if (existsSync('/etc/os-release')) return parseOsRelease(readFileSync('/etc/os-release', 'utf8'))
+  } catch {
+    /* ignore */
+  }
+  return {}
+}
+
+/** 当前电脑是否带有图形桌面环境（无桌面纯服务器不自动装 Sunshine） */
+export function hasGraphicalDesktop(): boolean {
+  const os = localOs()
+  if (os === 'windows' || os === 'macos') return true
+  if (process.env.DISPLAY || process.env.WAYLAND_DISPLAY || process.env.XDG_CURRENT_DESKTOP || process.env.DESKTOP_SESSION) return true
+  const desktopBins = [
+    '/usr/sbin/gdm3',
+    '/usr/sbin/lightdm',
+    '/usr/sbin/sddm',
+    '/usr/bin/gnome-shell',
+    '/usr/bin/plasmashell',
+    '/usr/bin/xfce4-session',
+    '/usr/bin/mate-session',
+    '/usr/bin/cinnamon-session',
+    '/usr/bin/sway',
+    '/usr/bin/Hyprland'
+  ]
+  return desktopBins.some((p) => existsSync(p))
+}
+
+/** 当前系统是否支持自动下载并安装 Sunshine */
+export function canAutoInstallSunshine(): boolean {
+  const os = localOs()
+  if (os === 'windows') return process.arch === 'x64' || process.arch === 'arm64'
+  if (os === 'linux') return (process.arch === 'x64' || process.arch === 'arm64') && existsSync('/usr/bin/apt-get')
+  return false
+}
+
+/** 根据系统/发行版/架构从 Sunshine Release 资产里挑出最匹配的安装包 */
+export function pickSunshineAsset(
+  assets: SunshineReleaseAsset[],
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  osRel?: OsReleaseInfo
+): SunshineReleaseAsset | undefined {
+  const clean = assets.filter((a) => !/debug/i.test(a.name))
+  if (platform === 'win32') {
+    if (arch === 'arm64') {
+      return (
+        clean.find((a) => /windows.*arm64.*installer\.(msi|exe)$/i.test(a.name)) ??
+        clean.find((a) => /arm64.*\.(msi|exe)$/i.test(a.name))
+      )
+    }
+    if (arch === 'x64') {
+      return (
+        clean.find((a) => /windows.*(amd64|x86_64).*installer\.(msi|exe)$/i.test(a.name)) ??
+        clean.find((a) => /windows.*installer\.(msi|exe)$/i.test(a.name) && !/arm64/i.test(a.name))
+      )
+    }
+    return undefined
+  }
+
+  if (platform === 'linux') {
+    const debArch = arch === 'arm64' ? 'arm64' : arch === 'x64' ? 'amd64' : ''
+    if (!debArch) return undefined
+    const debs = clean.filter((a) => new RegExp(`[_-]${debArch}\\.deb$`, 'i').test(a.name))
+    if (!debs.length) return undefined
+
+    const rel = osRel ?? readLocalOsRelease()
+    const isUbuntuFamily = rel.id === 'ubuntu' || !!rel.ubuntuCodename || /\bubuntu\b/.test(rel.idLike ?? '')
+    const targetUbuntuVer =
+      (rel.id === 'ubuntu' && rel.versionId) ||
+      (rel.ubuntuCodename ? UBUNTU_CODENAME_VER[rel.ubuntuCodename] : undefined) ||
+      (isUbuntuFamily && rel.codename ? UBUNTU_CODENAME_VER[rel.codename] : undefined)
+
+    // 1. 精确匹配 Ubuntu 版本（如 ubuntu24.04 / ubuntu-24.04）
+    if (targetUbuntuVer) {
+      const escaped = targetUbuntuVer.replace('.', '\\.')
+      const exact = debs.find((a) => new RegExp(`ubuntu[-+]?${escaped}(?=[_.-])`, 'i').test(a.name))
+      if (exact) return exact
+    }
+
+    // 2. Debian 按代号精确匹配（如 debiantrixie / debian-bookworm）
+    if (rel.id === 'debian' && rel.codename) {
+      const exactDeb = debs.find((a) => new RegExp(`debian[-+]?${rel.codename}`, 'i').test(a.name))
+      if (exactDeb) return exactDeb
+    }
+
+    // 3. Ubuntu 系版本回退：挑 <= 当前版本的最大 LTS（避免在旧系统装上要求更高 glibc 的新版包）
+    const ubuntuDebs = debs
+      .map((a) => {
+        const m = /ubuntu[-+]?(\d+\.\d+)/i.exec(a.name)
+        return m ? { asset: a, ver: parseFloat(m[1]) } : null
+      })
+      .filter((x): x is { asset: SunshineReleaseAsset; ver: number } => !!x)
+      .sort((a, b) => a.ver - b.ver)
+
+    if (targetUbuntuVer && ubuntuDebs.length) {
+      const targetNum = parseFloat(targetUbuntuVer)
+      const le = ubuntuDebs.filter((x) => x.ver <= targetNum)
+      if (le.length) return le[le.length - 1].asset
+      return ubuntuDebs[0].asset
+    }
+
+    // 4. Debian 回退到任意 debian 包，最后回退到最兼容的 Ubuntu LTS 包
+    if (rel.id === 'debian') {
+      const anyDeb = debs.find((a) => /debian/i.test(a.name))
+      if (anyDeb) return anyDeb
+    }
+    return ubuntuDebs[0]?.asset ?? debs[0]
+  }
+  return undefined
+}
+
+async function fetchSunshineAssets(): Promise<SunshineReleaseAsset[]> {
+  // 优先走 GitHub Release HTML 重定向 + expanded_assets，绕开共享代理 IP 下的 GitHub API 60 次/小时限流
+  try {
+    const page = await net.fetch(SUNSHINE_RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
+    const mUrl = /github\.com\/([^/]+\/[^/]+)\/releases\/tag\/([^/?#]+)/.exec(page.url)
+    if (mUrl) {
+      const [, repo, rawTag] = mUrl
+      const exp = await net.fetch(`https://github.com/${repo}/releases/expanded_assets/${rawTag}`, {
+        headers: { 'User-Agent': 'LabRemote' }
+      })
+      if (exp.ok) {
+        const html = await exp.text()
+        const seen = new Set<string>()
+        const out: SunshineReleaseAsset[] = []
+        for (const m of html.matchAll(/href="(\/[^/]+\/[^/]+\/releases\/download\/[^"]+)"/g)) {
+          if (seen.has(m[1])) continue
+          seen.add(m[1])
+          out.push({
+            name: decodeURIComponent(m[1].split('/').pop() ?? ''),
+            size: 0,
+            browser_download_url: `https://github.com${m[1]}`
+          })
+        }
+        if (out.length) return out
+      }
+    }
+  } catch {
+    /* 失败时回退 GitHub API */
+  }
+  const res = await net.fetch(SUNSHINE_RELEASE_API, {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' }
+  })
+  if (!res.ok) throw new Error(`获取 Sunshine 最新版本失败（HTTP ${res.status}）`)
+  const rel = (await res.json()) as { assets?: SunshineReleaseAsset[] }
+  if (!rel.assets?.length) throw new Error('Sunshine Release 里没有可用安装包')
+  return rel.assets
+}
+
+async function downloadSunshineAsset(
+  asset: SunshineReleaseAsset,
+  dest: string,
+  emit: (p: SunshineInstallProgress) => void
+): Promise<void> {
+  const ac = new AbortController()
+  let idle = setTimeout(() => ac.abort(), SUNSHINE_IDLE_TIMEOUT_MS)
+  const fh = await fs.open(dest, 'w')
+  let received = 0
+  let total = asset.size || 0
+  try {
+    const res = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'LabRemote' }, signal: ac.signal })
+    if (!res.ok || !res.body) throw new Error(`下载 Sunshine 失败（HTTP ${res.status}）`)
+    total = Number(res.headers.get('content-length')) || total
+    let lastReport = 0
+    const reader = res.body.getReader()
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      clearTimeout(idle)
+      idle = setTimeout(() => ac.abort(), SUNSHINE_IDLE_TIMEOUT_MS)
+      await fh.write(value)
+      received += value.length
+      if (Date.now() - lastReport > 250) {
+        lastReport = Date.now()
+        emit({ phase: 'download', received, total, message: `正在下载 Sunshine（${asset.name}）…` })
+      }
+    }
+  } catch (e) {
+    if (ac.signal.aborted) throw new Error('下载 Sunshine 超时，请检查网络或 Clash 代理')
+    throw e
+  } finally {
+    clearTimeout(idle)
+    await fh.close()
+  }
+  if (total && received < total) throw new Error('Sunshine 安装包下载不完整，网络可能中断')
+  emit({ phase: 'download', received, total: total || received, message: 'Sunshine 下载完成，正在安装…' })
+}
+
+let runningSunshineInstall: Promise<{ username: string; password: string; installed: boolean; message: string }> | null = null
+
+/**
+ * 一键自动下载安装本机 Sunshine（Ubuntu/Debian .deb 或 Windows .msi/.exe），并立刻初始化网页账号、启用自启服务。
+ * 已安装时直接进入账号初始化流程。
+ */
+export function installSunshine(opts: {
+  username?: string
+  password?: string
+  onProgress?: (p: SunshineInstallProgress) => void
+} = {}): Promise<{ username: string; password: string; installed: boolean; message: string }> {
+  if (runningSunshineInstall) return runningSunshineInstall
+  const emit = (p: SunshineInstallProgress): void => {
+    sunshineInstallEvents.emit('progress', p)
+    opts.onProgress?.(p)
+  }
+  const p = (async () => {
+    try {
+      let installedNow = false
+      if (!(await sunshineInstalled())) {
+        if (!canAutoInstallSunshine()) {
+          throw new Error('当前系统暂不支持自动安装 Sunshine，请点「下载 Sunshine」手动安装后再点「一键初始化账号」')
+        }
+        emit({ phase: 'download', message: '正在获取 Sunshine 最新版本…' })
+        const assets = await fetchSunshineAssets()
+        const asset = pickSunshineAsset(assets)
+        if (!asset) throw new Error('没有找到匹配当前系统的 Sunshine 安装包，请手动下载安装')
+
+        const os = localOs()
+        const ext = asset.name.toLowerCase().endsWith('.deb')
+          ? '.deb'
+          : asset.name.toLowerCase().endsWith('.msi')
+            ? '.msi'
+            : '.exe'
+        const pkgPath = join(tmpdir(), `labremote-sunshine-${Date.now()}${ext}`)
+        try {
+          await downloadSunshineAsset(asset, pkgPath, emit)
+          if (os === 'linux') {
+            await fs.chmod(pkgPath, 0o644).catch(() => {})
+            emit({ phase: 'install', message: '正在安装 Sunshine（会弹出一次系统管理员授权，自动补齐依赖）…' })
+            const script =
+              'DEBIAN_FRONTEND=noninteractive apt-get update -qq || true; DEBIAN_FRONTEND=noninteractive apt-get install -y "$1" || (dpkg -i "$1" && DEBIAN_FRONTEND=noninteractive apt-get install -f -y)'
+            const r = await run('pkexec', ['sh', '-c', script, '_', pkgPath], 300_000)
+            if (r.code === 126 || r.code === 127) throw new Error('已取消管理员授权，未安装 Sunshine')
+            if (r.code !== 0) throw new Error(`安装 Sunshine 失败：${r.out.trim().slice(-260)}`)
+          } else if (os === 'windows') {
+            emit({ phase: 'install', message: '正在安装 Sunshine（会弹出管理员确认）…' })
+            if (ext === '.msi') {
+              await runElevatedPowerShell(
+                `  $p = Start-Process msiexec.exe -ArgumentList '/i', ${psq(pkgPath)}, '/qn', '/norestart' -Wait -PassThru\n  if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "msiexec exited with $($p.ExitCode)" }`
+              )
+            } else {
+              await runElevatedPowerShell(
+                `  $p = Start-Process -FilePath ${psq(pkgPath)} -ArgumentList '/S' -Wait -PassThru\n  if ($p.ExitCode -ne 0) { throw "installer exited with $($p.ExitCode)" }`
+              )
+            }
+          }
+        } finally {
+          await fs.unlink(pkgPath).catch(() => {})
+        }
+
+        for (let i = 0; i < 10; i++) {
+          if (await sunshineInstalled()) break
+          await new Promise((r) => setTimeout(r, 500))
+        }
+        if (!(await sunshineInstalled())) throw new Error('Sunshine 安装完成但未检测到程序，请重启后再试')
+        installedNow = true
+      }
+
+      emit({ phase: 'setup', message: '正在初始化 Sunshine 网页账号并启动自启服务…' })
+      const setup = await setupSunshineCreds({ username: opts.username, password: opts.password })
+      const message = installedNow
+        ? `已自动安装 Sunshine、初始化账号（${setup.username}）并启动自启服务`
+        : setup.message
+      emit({ phase: 'done', message })
+      return { username: setup.username, password: setup.password, installed: installedNow, message }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      emit({ phase: 'error', message: msg })
+      throw e
+    }
+  })()
+  runningSunshineInstall = p
+  p.finally(() => {
+    if (runningSunshineInstall === p) runningSunshineInstall = null
+  }).catch(() => {})
+  return p
 }
 
 /** 用本机 Sunshine 的网页接口核对账号密码（只连 127.0.0.1） */
@@ -411,7 +967,7 @@ export function openSunshineWeb(): Promise<void> {
 }
 
 export function sunshineDownloadUrl(): string {
-  return 'https://github.com/LizardByte/Sunshine/releases/latest'
+  return SUNSHINE_RELEASE_PAGE
 }
 
 function restartCmdFor(os: HostOS): string {
@@ -426,10 +982,11 @@ export async function info(): Promise<LocalDevice> {
   const os = localOs()
   const port = sshPort()
   const own = ownHost()
-  const [sshUp, sunUp, sunInst, ml, learn, akp, tailscale, easytier, proxyTun] = await Promise.all([
+  const [sshUp, sunUp, sunInst, sunInit, ml, learn, akp, tailscale, easytier, proxyTun] = await Promise.all([
     tcpProbe('127.0.0.1', port, 1500),
     tcpProbe('127.0.0.1', SUNSHINE_STREAM_PORT, 1500),
     sunshineInstalled(),
+    sunshineHasLocalCreds().catch(() => false),
     findMoonlight().catch(() => null),
     localLearnInfo(),
     authorizedKeysPath(),
@@ -461,7 +1018,10 @@ export async function info(): Promise<LocalDevice> {
       running: sunUp !== null,
       installed: sunInst || sunUp !== null,
       webPort: SUNSHINE_WEB_PORT,
-      hasAccount: !!(own?.sunshine.username && own.sunshine.password)
+      hasAccount: !!(own?.sunshine.username && own.sunshine.password) || (!own && !!store.getLocalSunshineCreds()),
+      initialized: sunInit,
+      canAutoInstall: canAutoInstallSunshine(),
+      hasDesktop: hasGraphicalDesktop()
     },
     moonlight: !!ml,
     tailscale,
@@ -494,14 +1054,42 @@ export async function share(opts: ShareOptions): Promise<LocalDevice> {
   if (!hk) throw new Error('读不到本机 SSH 服务的主机公钥')
   const key = deviceKey(true)!
   if (!(await loginTest(port, key))) throw new Error('用同步配置里的密钥登录不了本机：先点「授权密钥」')
-  const sunUser = opts.sunshineUser?.trim()
-  if (sunUser && opts.sunshinePassword) {
-    if (!(await verifySunshine(sunUser, opts.sunshinePassword))) throw new Error('Sunshine 账号或密码不对（就是 Sunshine 网页的登录账号）')
+  let sunUser = opts.sunshineUser?.trim()
+  let sunPass = opts.sunshinePassword
+  const old = ownHost() ?? (lastOwn?.deviceId === id ? lastOwn : undefined)
+  const sunInstalled = await sunshineInstalled()
+  if (sunUser && sunPass) {
+    // 填了账号密码：先直接校验；不通过（例如刚装好卡在欢迎页、或想重置密码）时自动用 sunshine --creds 写入并重启
+    const verified = await verifySunshine(sunUser, sunPass).catch(() => false)
+    if (!verified) {
+      if (sunInstalled) {
+        await setupSunshineCreds({ username: sunUser, password: sunPass })
+      } else {
+        throw new Error('Sunshine 账号或密码不对（且未在本机找到 sunshine 命令）')
+      }
+    } else {
+      store.setLocalSunshineCreds({ username: sunUser, password: sunPass })
+    }
+  } else if (sunInstalled && !(old?.sunshine.username && old.sunshine.password)) {
+    const cached = store.getLocalSunshineCreds()
+    if (cached) {
+      await ensureSunshineRunningIfInstalled().catch(() => false)
+      if (await verifySunshine(cached.username, cached.password).catch(() => false)) {
+        // 之前通过「一键配置跨网直连」或「一键初始化账号」已配好，直接沿用
+        sunUser = cached.username
+        sunPass = cached.password
+      }
+    }
+    if (!sunUser && !(await sunshineHasLocalCreds())) {
+      // 装了全新未初始化的 Sunshine：自动生成随机账号密码并用 sunshine --creds 初始化，免去浏览器配置
+      const res = await setupSunshineCreds()
+      sunUser = res.username
+      sunPass = res.password
+    }
   }
   const learn = await localLearnInfo()
   const primary = pickPrimary(learn) ?? learn.tailscale ?? learn.v6[0]?.address
   if (!primary) throw new Error('这台电脑现在没有联网')
-  const old = ownHost() ?? (lastOwn?.deviceId === id ? lastOwn : undefined)
   const sunUp = (await tcpProbe('127.0.0.1', SUNSHINE_STREAM_PORT, 1500)) !== null
   const host: HostConfig = {
     id: old?.id ?? newId(),
@@ -525,11 +1113,11 @@ export async function share(opts: ShareOptions): Promise<LocalDevice> {
     mac: old?.mac,
     wolBroadcast: old?.wolBroadcast,
     wolRelayHostId: old?.wolRelayHostId,
-    moonlight: { ...DEFAULT_MOONLIGHT, ...(old?.moonlight ?? {}), enabled: sunUp || !!old?.moonlight.enabled },
+    moonlight: { ...DEFAULT_MOONLIGHT, ...(old?.moonlight ?? {}), enabled: sunUp || sunInstalled || !!old?.moonlight.enabled },
     sunshine: {
       ...DEFAULT_SUNSHINE,
       ...(old?.sunshine ?? {}),
-      ...(sunUser && opts.sunshinePassword ? { username: sunUser, password: opts.sunshinePassword } : {}),
+      ...(sunUser && sunPass ? { username: sunUser, password: sunPass } : {}),
       restartCmd: old?.sunshine.restartCmd && old.sunshine.restartCmd !== DEFAULT_SUNSHINE.restartCmd ? old.sunshine.restartCmd : restartCmdFor(os)
     },
     forwards: old?.forwards ?? [],
