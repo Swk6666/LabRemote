@@ -5,7 +5,35 @@
 // 再去拨号真实目标；目标不通时连接才会断开。只看 connect 事件会把完全不可达的校园网 IP / IPv6
 // 误判成「1 ms 在线」，导致不切 Tailscale、Moonlight 连错地址。
 // 因此 SSH 端口必须收到对端真实发来的「SSH-」握手头、Sunshine 端口必须收到「HTTP/」响应头才算通。
+import { execFile } from 'node:child_process'
 import net from 'node:net'
+
+/** 单包 ICMP Ping 测实时网络 RTT（毫秒）：绝不触碰 22 端口，零 OpenSSH 限流风险；失败返回 null */
+export function icmpPing(host: string, timeoutMs = 1500): Promise<number | null> {
+  return new Promise((resolve) => {
+    const clean = host.trim().replace(/^\[|\]$/g, '')
+    if (!clean || !/^[a-zA-Z0-9.:-]+$/.test(clean)) return resolve(null)
+    const isV6 = clean.includes(':')
+    const sec = Math.max(1, Math.ceil(timeoutMs / 1000))
+    let cmd = 'ping'
+    let args: string[]
+    if (process.platform === 'win32') {
+      args = [isV6 ? '-6' : '-4', '-n', '1', '-w', String(timeoutMs), clean]
+    } else if (process.platform === 'darwin') {
+      cmd = isV6 ? 'ping6' : 'ping'
+      args = isV6 ? ['-c', '1', clean] : ['-c', '1', '-t', String(sec), clean]
+    } else {
+      args = [isV6 ? '-6' : '-4', '-c', '1', '-W', String(sec), clean]
+    }
+    execFile(cmd, args, { timeout: timeoutMs + 500, windowsHide: true }, (err, stdout) => {
+      if (err) return resolve(null)
+      const m = /(?:time|时间)[=<]\s*([\d.]+)\s*ms/i.exec(stdout ?? '')
+      if (!m) return resolve(null)
+      const ms = Number.parseFloat(m[1])
+      resolve(Number.isFinite(ms) ? Math.max(1, Math.round(ms)) : null)
+    })
+  })
+}
 
 /** 裸 TCP 连接测试（适合 127.0.0.1 等回环地址检测），返回耗时毫秒，失败返回 null */
 export function tcpProbe(host: string, port: number, timeoutMs = 1500): Promise<number | null> {

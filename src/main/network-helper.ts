@@ -202,7 +202,8 @@ export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<Loc
 }
 
 let etCache: { at: number; status: LocalEasyTierStatus } | null = null
-const ET_CACHE_MS = 5000
+let etInFlight: Promise<LocalEasyTierStatus> | null = null
+const ET_CACHE_MS = 3000
 
 export function clearEasyTierCache(): void {
   etCache = null
@@ -210,17 +211,26 @@ export function clearEasyTierCache(): void {
 
 export async function getEasyTierStatus(force = false): Promise<LocalEasyTierStatus> {
   if (!force && etCache && Date.now() - etCache.at < ET_CACHE_MS) return etCache.status
-  const cli = await findEasyTierCli()
-  if (!cli) {
-    const status: LocalEasyTierStatus = { installed: false, running: false }
+  if (!force && etInFlight) return etInFlight
+  const p = (async (): Promise<LocalEasyTierStatus> => {
+    const cli = await findEasyTierCli()
+    if (!cli) {
+      const status: LocalEasyTierStatus = { installed: false, running: false }
+      etCache = { at: Date.now(), status }
+      return status
+    }
+    const [n, pRes] = await Promise.all([run(cli, ['node'], 3000), run(cli, ['peer'], 3000)])
+    const parsed = n.code === 0 ? parseEasyTierOutputs(n.stdout, pRes.code === 0 ? pRes.stdout : '') : { running: false }
+    const status: LocalEasyTierStatus = { installed: true, ...parsed }
     etCache = { at: Date.now(), status }
     return status
+  })()
+  etInFlight = p
+  try {
+    return await p
+  } finally {
+    if (etInFlight === p) etInFlight = null
   }
-  const [n, p] = await Promise.all([run(cli, ['node'], 3000), run(cli, ['peer'], 3000)])
-  const parsed = n.code === 0 ? parseEasyTierOutputs(n.stdout, p.code === 0 ? p.stdout : '') : { running: false }
-  const status: LocalEasyTierStatus = { installed: true, ...parsed }
-  etCache = { at: Date.now(), status }
-  return status
 }
 
 interface TailscaleSnapshot {

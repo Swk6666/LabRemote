@@ -102,9 +102,16 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
 
   useEffect(() => {
     refreshProbes(false)
-    // 后台每 60 秒轮询一次（且主进程自动复用活跃 SSH 长连接、对 sshd 限流退避），避免触发 Ubuntu 24.04 OpenSSH PerSourcePenalties
-    const t = setInterval(() => !document.hidden && refreshProbes(false), 60_000)
-    return () => clearInterval(t)
+    // 前台可见时每 5 秒定点刷新实时延迟（主进程对活跃线路只读 EasyTier 本地 RPC / 单包 ping，完整 22 端口探测保持 45 秒冷却防 OpenSSH 限流）
+    const t = setInterval(() => !document.hidden && refreshProbes(false), 5_000)
+    const onVisible = (): void => {
+      if (!document.hidden) refreshProbes(false)
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(t)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [refreshProbes])
 
   // 查找新 IP 的进度；找到后提示并立即重新检测

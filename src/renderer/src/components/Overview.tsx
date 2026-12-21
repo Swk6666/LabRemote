@@ -151,6 +151,15 @@ function RoutesCard({ host }: { host: HostConfig }) {
         <Tile icon="route" color="teal" /> 连接线路
         <span className="muted small routes-mode">自动选择：主地址优先，校外自动挑延迟最低的线路</span>
         <span className="flex1" />
+        <AsyncButton
+          className="small ghost"
+          title="立即重测所有线路的连通性与延迟"
+          onClick={async () => {
+            refreshProbes(true)
+          }}
+        >
+          <Icon name="refresh" size={14} /> 刷新延迟
+        </AsyncButton>
         {st.online && feats.stats && (
           <AsyncButton
             className="small"
@@ -158,7 +167,7 @@ function RoutesCard({ host }: { host: HostConfig }) {
             onClick={async () => {
               const msg = await api.net.learnRoutes(host.id)
               toast(msg, 'ok')
-              refreshProbes()
+              refreshProbes(true)
             }}
           >
             <Icon name="refresh" size={14} /> 读取服务器地址

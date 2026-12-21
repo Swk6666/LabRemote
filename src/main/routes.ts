@@ -13,10 +13,10 @@
 import { EventEmitter } from 'node:events'
 import type { HostConfig, HostRoute, ProbeResult, RouteKind, RouteStatus } from '../shared/types'
 import { store } from './store'
-import { sshProbe, sunshineProbe } from './tcp'
+import { icmpPing, sshProbe, sunshineProbe } from './tcp'
 import { activeSharedTarget, exec, setRoutePlanner, sshEvents, type ConnectTarget } from './ssh'
 import { adoptIp, isIPv4, ipToInt, keyscan, lanIdentity, observe } from './discovery'
-import { getTailscaleOverviewFor } from './network-helper'
+import { getEasyTierStatus, getTailscaleOverviewFor } from './network-helper'
 
 export const routeEvents = new EventEmitter()
 
@@ -115,22 +115,55 @@ async function jumpReach(jumpHostId: string, depth = 0, force = false): Promise<
   return ok.length ? Math.min(...ok) : null
 }
 
+/** 读取本机 EasyTier 对端实时 RTT（纯本地 RPC，绝不触碰远端 22 端口） */
+async function easyTierLatencyMap(): Promise<{ running: boolean; map: Map<string, number> }> {
+  const map = new Map<string, number>()
+  const et = await getEasyTierStatus(false).catch(() => null)
+  if (!et?.running) return { running: false, map }
+  for (const p of et.peers ?? []) {
+    if (p.ipv4 && typeof p.latencyMs === 'number' && Number.isFinite(p.latencyMs) && p.latencyMs > 0) {
+      map.set(p.ipv4, Math.max(1, Math.round(p.latencyMs)))
+    }
+  }
+  return { running: true, map }
+}
+
+/** 对已有在线线路做零 SSH 限流风险的实时 RTT 测量（EasyTier 本地 RPC → ICMP Ping） */
+async function liveRouteRtt(s: RouteStatus, etMap: Map<string, number>): Promise<number | null> {
+  if (s.kind === 'easytier') {
+    const etLat = etMap.get(s.address)
+    if (etLat !== undefined) return etLat
+  }
+  if (s.kind === 'jump') return null
+  return icmpPing(s.address, 1500)
+}
+
 async function measure(h: HostConfig, list: RouteStatus[], force = false): Promise<void> {
   const live = !force ? activeSharedTarget(h.id) : null
   const prevStatuses = hostStates.get(h.id)?.statuses
+  const hasEt = list.some((s) => s.kind === 'easytier')
+  const etInfo = hasEt ? await easyTierLatencyMap() : { running: false, map: new Map<string, number>() }
   await Promise.all(
     list.map(async (s) => {
       if (s.kind === 'jump') {
         s.latency = await jumpReach(h.jumpHostId!, 0, force)
         return
       }
-      // 后台轮询时，如果该线路已有活跃的认证 SSH 长连接，直接复用状态，避免对 22 端口制造无意义的未认证断开
+      // 后台轮询时，如果该线路已有活跃的认证 SSH 长连接，不重复碰 22 端口，改用零限流风险的实时 RTT 更新延迟
       if (live && s.address === live.address && s.port === live.port) {
         const prev = prevStatuses?.find((p) => p.address === s.address && p.port === s.port)
-        s.latency = prev?.latency ?? 1
+        const fresh = await liveRouteRtt(s, etInfo.map)
+        s.latency = fresh ?? prev?.latency ?? 1
         return
       }
-      s.latency = await sshProbe(s.address, s.port, PROBE_TIMEOUT, { bypassBackoff: force })
+      const sshLat = await sshProbe(s.address, s.port, PROBE_TIMEOUT, { bypassBackoff: force })
+      if (sshLat === null) {
+        s.latency = null
+        return
+      }
+      // SSH 已确认连通时，EasyTier 线路优先显示真实网络 RTT，避免首包 sshd 冷启动把延迟拉成虚高
+      const etLat = s.kind === 'easytier' ? etInfo.map.get(s.address) : undefined
+      s.latency = etLat !== undefined ? Math.min(sshLat, etLat) : sshLat
     })
   )
 }
@@ -205,8 +238,48 @@ function lanBroken(hostId: string): boolean {
   return !lan || lan.latency === null || lan.identity === 'mismatch'
 }
 
+/** 在 45 秒完整 SSH 探测冷却期内，做轻量高频实时延迟刷新（仅用 EasyTier 本地 RPC + ICMP/Sunshine，绝不碰 22 端口） */
+async function refreshLiveCached(hostId: string, cached: ProbeResult): Promise<ProbeResult | null> {
+  const routes = cached.routes
+  if (!routes?.length || !cached.route) return cached
+  const active = routes.find((r) => r.id === cached.route)
+  if (!active || active.latency === null || active.kind === 'jump') return cached
+  const hasEt = routes.some((r) => r.kind === 'easytier')
+  const etInfo = hasEt ? await easyTierLatencyMap() : { running: false, map: new Map<string, number>() }
+  // 如果当前走 EasyTier 但对端已从 EasyTier 掉线，返回 null 立即触发一次完整重探/切线
+  if (active.kind === 'easytier' && etInfo.running && !etInfo.map.has(active.address)) {
+    return null
+  }
+  const updatedRoutes = await Promise.all(
+    routes.map(async (r) => {
+      if (r.latency === null || r.kind === 'jump') return r
+      if (r.kind === 'easytier') {
+        const etLat = etInfo.map.get(r.address)
+        if (etLat !== undefined) return { ...r, latency: etLat }
+      }
+      if (r.id === active.id) {
+        const pingMs = await icmpPing(r.address, 1500)
+        if (pingMs !== null) return { ...r, latency: pingMs }
+      }
+      return r
+    })
+  )
+  const nextActive = updatedRoutes.find((r) => r.id === active.id) ?? active
+  const next: ProbeResult = {
+    ...cached,
+    ssh: nextActive.latency ?? cached.ssh,
+    routes: updatedRoutes
+  }
+  lastProbeResults.set(hostId, next)
+  const st = hostStates.get(hostId)
+  if (st) {
+    hostStates.set(hostId, { ...st, statuses: updatedRoutes, active: nextActive })
+  }
+  return next
+}
+
 /**
- * 定时检测（后台每 60 秒一次；手动刷新或线路变化传 force=true 立即重测）：
+ * 定时检测（前台每 5 秒高频刷新实时 RTT，完整 22 端口多线路探测保持 45 秒冷却以防 OpenSSH 限流；手动刷新或线路变化传 force=true 立即全量重测）：
  * 测所有线路 → 核对备用线路的指纹 → 主地址交给 IP 自动查找模块 → 选线路 → 测 Sunshine 端口
  */
 export async function probe(hostId: string, opts: { force?: boolean; depth?: number } = {}): Promise<ProbeResult> {
@@ -214,7 +287,8 @@ export async function probe(hostId: string, opts: { force?: boolean; depth?: num
   const depth = opts.depth ?? 0
   const cached = !force && depth === 0 ? lastProbeResults.get(hostId) : undefined
   if (cached && Date.now() - cached.checkedAt < BACKGROUND_PROBE_COOLDOWN) {
-    return cached
+    const refreshed = await refreshLiveCached(hostId, cached).catch(() => cached)
+    if (refreshed) return refreshed
   }
   const h = { ...store.getHost(hostId) }
   const statuses = candidates(h)
