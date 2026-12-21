@@ -1,7 +1,7 @@
 // 设置 →「本机」：一键让其他电脑控制这台；「添加电脑」把其他电脑加进来；用邀请码加入
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { OS_LABEL, type DeviceInvite, type LocalDevice, type RouteKind } from '../../../shared/types'
-import { api, errMsg, formatTime } from '../api'
+import { OS_LABEL, type DeviceInvite, type LocalDevice, type MeshSetupProgress, type RouteKind } from '../../../shared/types'
+import { api, errMsg, formatBytes, formatTime } from '../api'
 import { useApp } from '../context'
 import { ROUTE_COLOR, ROUTE_ICON } from '../hostStatus'
 import { JoinPanel } from './SyncPanels'
@@ -61,6 +61,15 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
   const [invite, setInvite] = useState<DeviceInvite | null>(null)
   const [showJoin, setShowJoin] = useState(false)
   const [justEnabled, setJustEnabled] = useState(false)
+  const [meshProg, setMeshProg] = useState<MeshSetupProgress | null>(null)
+  const [showMeshAdv, setShowMeshAdv] = useState(false)
+  const [meshPeersText, setMeshPeersText] = useState((config.meshPeers ?? []).join('\n'))
+
+  useEffect(() => {
+    setMeshPeersText((config.meshPeers ?? []).join('\n'))
+  }, [config.meshPeers])
+
+  useEffect(() => api.device.onMeshProgress((p) => setMeshProg(p)), [])
 
   const load = useCallback(async () => {
     setChecking(true)
@@ -89,8 +98,36 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
   const isMac = d.os === 'macos'
   const ready = d.ssh.running && d.ssh.keyAuthorized
   const hasMesh = d.addresses.some((a) => a.kind === 'easytier' || a.kind === 'tailscale' || a.kind === 'zerotier')
+  const et = d.easytier
+  const tunOk = !d.proxyTun?.detected || d.proxyTun.compatible
+  const meshReady = !!et?.running && !!et.groupMatched && tunOk
+  const meshBusy = !!meshProg && meshProg.phase !== 'done' && meshProg.phase !== 'error'
   const others = config.hosts.filter((h) => h.deviceId && h.deviceId !== settings.deviceId)
   const shareOpts = () => ({ name: name.trim() || undefined, sunshineUser: sunUser.trim() || undefined, sunshinePassword: sunPass || undefined })
+
+  const runMeshSetup = async (forceReconfigure = true): Promise<void> => {
+    const tips: string[] = []
+    if (d.proxyTun?.detected && d.proxyTun.canAutoFix && !d.proxyTun.compatible) {
+      tips.push('自动备份并配置 Clash Verge TUN 共存（严格保留原有置顶规则）')
+    }
+    if (!et?.installed) tips.push('自动下载并安装 EasyTier')
+    tips.push('按设备组密钥生成加密组网配置，并弹出一次系统管理员密码框启动开机自启服务')
+    if (
+      !(await confirm(`将在本机执行一键跨网直连配置：\n• ${tips.join('\n• ')}\n\n是否继续？`, {
+        okText: '开始配置'
+      }))
+    )
+      return
+    setMeshProg({ phase: 'clash', message: '准备开始配置…' })
+    try {
+      const msg = await api.device.setupMesh({ forceReconfigure })
+      toast(msg, 'ok')
+      await load()
+    } catch (e) {
+      setMeshProg({ phase: 'error', message: errMsg(e) })
+      throw e
+    }
+  }
 
   const enable = async (): Promise<void> => {
     const r = await api.device.enableControl(shareOpts())
@@ -241,6 +278,87 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
         {showJoin && (
           <div className="invite-box">
             <JoinPanel onDone={() => setShowJoin(false)} />
+          </div>
+        )}
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          <Tile icon="mesh" color={meshReady ? 'green' : 'teal'} /> 跨网直连（一键配置）
+          {meshReady && <span className="pill ok">已就绪{et?.ip ? ` · ${et.ip}` : ''}</span>}
+          {!meshReady && et?.running && <span className="pill ok">EasyTier 在线 · {et.ip}</span>}
+          <span className="flex1" />
+          <button className="btn small ghost" onClick={() => setShowMeshAdv((v) => !v)}>
+            {showMeshAdv ? '收起节点设置' : '引导节点…'}
+          </button>
+        </div>
+        <p className="muted small">
+          在仅有 Clash Verge 的电脑上点一下即可完成全部跨网设置（控制端和被控端各点一次）：自动配置 Clash Verge TUN 共存（保留你原有的置顶自定义规则）、下载安装 EasyTier、用「我的设备」密钥加密组网并设为开机自启。
+        </p>
+        {!config.inDeviceGroup && (
+          <div className="notice">
+            如果是新加入的电脑，建议先在上方「用邀请码加入」后再点此按钮，两台电脑会自动加入同一个加密网络；如果从这台电脑开始建组，直接点也可以。
+          </div>
+        )}
+        {et?.running && !et.groupMatched && config.inDeviceGroup && (
+          <div className="notice warn">
+            本机 EasyTier 已运行（{et.ip}），但当前用的是独立配置；点下面「统一到设备组网络」后，以后新电脑一键配置即可自动和这台互通。
+          </div>
+        )}
+        {meshProg && (
+          <div className={`notice ${meshProg.phase === 'error' ? 'error' : ''}`}>
+            {meshProg.message}
+            {meshProg.phase === 'download' && meshProg.received ? (
+              <span className="mono">
+                {' '}
+                ({formatBytes(meshProg.received)}
+                {meshProg.total ? ` / ${formatBytes(meshProg.total)}` : ''})
+              </span>
+            ) : null}
+          </div>
+        )}
+        <div className="row">
+          <AsyncButton className={meshReady ? '' : 'primary'} disabled={meshBusy} onClick={() => runMeshSetup(true)}>
+            <Icon name={meshReady ? 'refresh' : 'play'} size={14} />{' '}
+            {meshReady ? '重新应用跨网配置' : et?.running && !et.groupMatched ? '统一到设备组网络' : '一键配置跨网直连'}
+          </AsyncButton>
+          {et?.running && et.peers?.length ? (
+            <span className="muted small">
+              已直连：{et.peers.map((p) => `${p.hostname} (${p.cost}${p.latencyMs != null ? ` ${p.latencyMs} ms` : ''})`).join('、')}
+            </span>
+          ) : (
+            <span className="muted small">期间只需在弹出的系统窗口里确认一次管理员密码，无需敲任何命令</span>
+          )}
+        </div>
+        {showMeshAdv && (
+          <div className="invite-box">
+            <Field
+              label="自定义 EasyTier 引导节点（每行一个，留空则使用内置国内公共节点，随配置同步）"
+              hint="例如自建云服务器：tcp://你的服务器IP:11010"
+            >
+              <textarea
+                className="input mono"
+                rows={3}
+                value={meshPeersText}
+                placeholder={'tcp://47.97.161.109:11010\ntcp://101.251.179.30:11010'}
+                onChange={(e) => setMeshPeersText(e.target.value)}
+              />
+            </Field>
+            <div className="row">
+              <AsyncButton
+                className="small primary"
+                onClick={async () => {
+                  const list = meshPeersText
+                    .split(/\r?\n/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                  await api.device.setMeshPeers(list)
+                  toast(list.length ? `已保存 ${list.length} 个引导节点（点「重新应用跨网配置」生效）` : '已恢复内置国内公共节点', 'ok')
+                }}
+              >
+                保存节点列表
+              </AsyncButton>
+            </div>
           </div>
         )}
       </div>

@@ -15,6 +15,7 @@ import * as ssh from './ssh'
 import * as moon from './moonlight'
 import * as device from './device'
 import * as netHelper from './network-helper'
+import * as mesh from './mesh-setup'
 import * as peersync from './peersync'
 import * as sync from './sync'
 import * as integ from './integrations'
@@ -110,6 +111,12 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
 
     case 'device.fixClashVergeTun':
       return netHelper.fixClashVergeTun()
+
+    case 'mesh.setup':
+      return mesh.setupOneClickMesh({
+        peers: Array.isArray(params.peers) ? params.peers.map(String) : undefined,
+        forceReconfigure: params.forceReconfigure !== false
+      })
 
     case 'hosts.list': {
       const pub = store.getPublic()

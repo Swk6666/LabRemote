@@ -34,6 +34,8 @@ export interface FullConfig {
    * 只有加入了「我的设备」（拿到了这份配置）的电脑才有
    */
   groupKey?: string
+  /** 自定义 EasyTier 引导/中继节点列表（随配置同步；留空使用内置国内公共节点） */
+  meshPeers?: string[]
 }
 
 interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword'> {
@@ -138,7 +140,8 @@ class Store extends EventEmitter {
       hosts: this.config.hosts.map(maskHost),
       keys: this.config.keys.map(({ privateKey: _p, passphrase, ...k }) => ({ ...k, hasPassphrase: !!passphrase })),
       globalSnippets: this.config.globalSnippets,
-      inDeviceGroup: !!this.config.groupKey
+      inDeviceGroup: !!this.config.groupKey,
+      meshPeers: this.config.meshPeers
     }
   }
 
@@ -253,6 +256,12 @@ class Store extends EventEmitter {
 
   setGlobalSnippets(snippets: Snippet[]): void {
     this.config.globalSnippets = snippets
+    this.commit()
+  }
+
+  setMeshPeers(peers: string[]): void {
+    const clean = peers.map((s) => s.trim()).filter(Boolean)
+    this.config.meshPeers = clean.length ? clean : undefined
     this.commit()
   }
 

@@ -132,6 +132,7 @@ function help(): void {
   doctor                       检查本机 SSH / Sunshine / Tailscale / EasyTier / 代理 TUN 状态
   tailscale up | proxy         启动本机 Tailscale / 为 Linux tailscaled 配置代理
   tun fix                      一键配置 Clash Verge TUN 共存（自动备份，保留原有置顶规则）
+  mesh setup                   一键傻瓜式配置跨网直连（Clash TUN 共存 + EasyTier 下载/加密组网/自启）
   sync                         立即同步配置
   ssh-config                   刷新 ~/.ssh/config
   open                         唤起 LabRemote 图形界面`)
@@ -426,6 +427,18 @@ async function main(): Promise<void> {
       return
     }
     throw new Error('用法：labremote tun fix')
+  }
+
+  if (cmd === 'mesh') {
+    const sub = positional[1] || 'setup'
+    if (sub === 'setup') {
+      if (!asJson) console.error(c.dim('正在一键配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/启动服务）...'))
+      const r = await rpc<{ message: string; status: unknown; clashFixed: boolean }>(ctl, 'mesh.setup', {})
+      if (asJson) console.log(JSON.stringify(r, null, 2))
+      else console.log(c.green(r.message))
+      return
+    }
+    throw new Error('用法：labremote mesh setup')
   }
 
   if (cmd === 'sync') {

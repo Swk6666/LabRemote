@@ -118,6 +118,8 @@ export interface PublicConfig {
   globalSnippets: Snippet[]
   /** 已经加入「我的设备」（有设备组密钥）：电脑之间会直接同步配置 */
   inDeviceGroup?: boolean
+  /** 可选：自定义 EasyTier 引导/中继节点列表（为空则用内置国内公共节点，随配置同步） */
+  meshPeers?: string[]
 }
 
 /** 只属于本机、不参与同步的设置 */
@@ -250,6 +252,14 @@ export interface MoonlightInstallProgress {
   message?: string
 }
 
+/** 一键配置跨网直连（EasyTier + Clash Verge TUN 共存）的进度 */
+export interface MeshSetupProgress {
+  phase: 'clash' | 'download' | 'config' | 'service' | 'sync' | 'done' | 'error'
+  received?: number
+  total?: number
+  message: string
+}
+
 /** 本机 Tailscale 状态（设置 →「本机」与主机概览提示用） */
 export interface LocalTailscaleStatus {
   installed: boolean
@@ -299,6 +309,8 @@ export interface LocalEasyTierStatus {
   running: boolean
   ip?: string
   hostname?: string
+  /** 当前本机 EasyTier 配置是否已使用「我的设备」统一派生网络（新电脑一键即可互通） */
+  groupMatched?: boolean
   peers?: { ipv4: string; hostname: string; cost: string; latencyMs?: number }[]
 }
 

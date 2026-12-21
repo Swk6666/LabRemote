@@ -11,6 +11,7 @@ import type {
   LocalDevice,
   LocalSettings,
   DeviceInvite,
+  MeshSetupProgress,
   MoonlightInstallProgress,
   MoonlightStatus,
   OverlayState,
@@ -184,6 +185,11 @@ export interface Api {
     tailscaleDownload(): Promise<void>
     /** 一键配置 Clash Verge Rev 与内网 / Tailscale 共存（自动备份与校验） */
     fixClashVergeTun(): Promise<string>
+    /** 一键傻瓜式配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/自启服务 + 同步） */
+    setupMesh(opts?: { peers?: string[]; forceReconfigure?: boolean }): Promise<string>
+    /** 保存自定义 EasyTier 引导节点列表（留空恢复内置国内公共节点，随配置同步） */
+    setMeshPeers(peers: string[]): Promise<void>
+    onMeshProgress(cb: (p: MeshSetupProgress) => void): Unsubscribe
   }
   forward: {
     list(): Promise<ActiveForward[]>

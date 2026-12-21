@@ -21,6 +21,7 @@ import * as tmux from './tmux'
 import * as discovery from './discovery'
 import * as device from './device'
 import * as netHelper from './network-helper'
+import * as mesh from './mesh-setup'
 import * as overlay from './overlay'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -316,6 +317,11 @@ export function registerIpc(): void {
     const r = await netHelper.fixClashVergeTun()
     return r.message
   })
+  handle('device:setupMesh', async (_e, opts?: mesh.MeshSetupOptions) => {
+    const r = await mesh.setupOneClickMesh(opts ?? {})
+    return r.message
+  })
+  handle('device:setMeshPeers', (_e, peers: string[]) => store.setMeshPeers(Array.isArray(peers) ? peers : []))
 
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {
@@ -338,6 +344,7 @@ export function registerIpc(): void {
   sync.syncEvents.on('status', (m: string) => broadcast('sync:status', m))
   peersync.peerEvents.on('status', (m: string) => broadcast('sync:status', m))
   installEvents.on('progress', (p) => broadcast('moonlight:installProgress', p))
+  mesh.meshEvents.on('progress', (p) => broadcast('device:meshProgress', p))
   fwd.forwardEvents.on('changed', (l) => broadcast('forward:changed', l))
   transfers.transferEvents.on('update', (j) => broadcast('transfer:update', j))
   transfers.transferEvents.on('removed', (id) => broadcast('transfer:removed', id))

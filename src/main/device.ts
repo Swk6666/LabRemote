@@ -19,6 +19,7 @@ import { LEARN_SCRIPT, VIRTUAL_IFACE, inCgnat, nextRoutes, parseLearn, type IfAd
 import { findMoonlight } from './moonlight'
 import { ipToInt, isIPv4 } from './discovery'
 import { getEasyTierStatus, getProxyTunStatus, getTailscaleStatus } from './network-helper'
+import { isLocalEasyTierGroupMatched } from './mesh-setup'
 import { syncNow } from './sync'
 import { syncLocal } from './peersync'
 
@@ -464,7 +465,7 @@ export async function info(): Promise<LocalDevice> {
     },
     moonlight: !!ml,
     tailscale,
-    easytier,
+    easytier: easytier ? { ...easytier, groupMatched: isLocalEasyTierGroupMatched() } : undefined,
     proxyTun,
     primary,
     addresses,

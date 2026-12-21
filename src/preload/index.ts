@@ -129,7 +129,10 @@ const api: Api = {
     startTailscale: call('device:startTailscale'),
     configureTailscaleProxy: call('device:configureTailscaleProxy'),
     tailscaleDownload: call('device:tailscaleDownload'),
-    fixClashVergeTun: call('device:fixClashVergeTun')
+    fixClashVergeTun: call('device:fixClashVergeTun'),
+    setupMesh: call('device:setupMesh'),
+    setMeshPeers: call('device:setMeshPeers'),
+    onMeshProgress: on('device:meshProgress')
   },
   forward: {
     list: call('forward:list'),

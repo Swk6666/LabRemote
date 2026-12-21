@@ -148,6 +148,10 @@ export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<Loc
 let etCache: { at: number; status: LocalEasyTierStatus } | null = null
 const ET_CACHE_MS = 5000
 
+export function clearEasyTierCache(): void {
+  etCache = null
+}
+
 export async function getEasyTierStatus(force = false): Promise<LocalEasyTierStatus> {
   if (!force && etCache && Date.now() - etCache.at < ET_CACHE_MS) return etCache.status
   const cli = await findEasyTierCli()
