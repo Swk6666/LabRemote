@@ -19,6 +19,27 @@ export const REQUIRED_EXCLUDE_CIDRS = [
   '2001:da8::/32'
 ] as const
 
+/**
+ * Clash Verge fake-ip 白名单（返回真实 IP，不分配 198.18.x.x 假 IP）：
+ * 防止切换配置或重启 Clash 后 ToDesk、Tailscale、STUN、国内 Linux 镜像源卡死在过期假 IP 上。
+ */
+export const REQUIRED_FAKE_IP_FILTERS = [
+  '*.lan',
+  '*.local',
+  '+.ts.net',
+  '+.todesk.com',
+  'stun.*',
+  '+.stun.*.*',
+  'cn.archive.ubuntu.com',
+  'mirrors.tuna.tsinghua.edu.cn',
+  'mirrors.ustc.edu.cn',
+  'mirrors.aliyun.com',
+  'mirrors.cloud.tencent.com',
+  'mirrors.163.com',
+  'mirrors.huaweicloud.com',
+  'mirrors.bfsu.edu.cn'
+] as const
+
 const SCRIPT_BEGIN = '// >>> LabRemote (Tailscale UDP 直连，保留上方所有自定义规则优先级) >>>'
 const SCRIPT_END = '// <<< LabRemote <<<'
 
@@ -34,12 +55,22 @@ export function tailscaleUdpRules(os: HostOS): string[] {
     'AND,((NETWORK,udp),(SRC-PORT,41641)),DIRECT',
     'AND,((NETWORK,udp),(DST-PORT,41641)),DIRECT'
   ]
+  const domesticDirectRules = [
+    'DOMAIN-SUFFIX,todesk.com,DIRECT',
+    'DOMAIN,cn.archive.ubuntu.com,DIRECT',
+    'DOMAIN,mirrors.aliyun.com,DIRECT',
+    'DOMAIN,mirrors.cloud.tencent.com,DIRECT',
+    'DOMAIN,mirrors.163.com,DIRECT',
+    'DOMAIN,mirrors.huaweicloud.com,DIRECT',
+    'DOMAIN-SUFFIX,cn,DIRECT'
+  ]
   if (os === 'macos') {
     return [
       'PROCESS-NAME,easytier-core,DIRECT',
       ...portRules,
       'AND,((PROCESS-NAME,io.tailscale.ipn.macsys.network-extension),(NETWORK,udp)),DIRECT',
-      'AND,((PROCESS-NAME,Tailscale),(NETWORK,udp)),DIRECT'
+      'AND,((PROCESS-NAME,Tailscale),(NETWORK,udp)),DIRECT',
+      ...domesticDirectRules
     ]
   }
   if (os === 'windows') {
@@ -47,22 +78,30 @@ export function tailscaleUdpRules(os: HostOS): string[] {
       'PROCESS-NAME,easytier-core.exe,DIRECT',
       ...portRules,
       'AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,udp)),DIRECT',
-      'AND,((PROCESS-NAME,tailscale-ipn.exe),(NETWORK,udp)),DIRECT'
+      'AND,((PROCESS-NAME,tailscale-ipn.exe),(NETWORK,udp)),DIRECT',
+      ...domesticDirectRules
     ]
   }
-  return ['PROCESS-NAME,easytier-core,DIRECT', ...portRules, 'AND,((PROCESS-NAME,tailscaled),(NETWORK,udp)),DIRECT']
+  return ['PROCESS-NAME,easytier-core,DIRECT', ...portRules, 'AND,((PROCESS-NAME,tailscaled),(NETWORK,udp)),DIRECT', ...domesticDirectRules]
 }
 
 export function clashTunSnippet(os: HostOS = currentOs()): string {
   const cidrs = REQUIRED_EXCLUDE_CIDRS.map((c) => `    - ${c}`).join('\n')
+  const fips = REQUIRED_FAKE_IP_FILTERS.map((f) => `    - "${f}"`).join('\n')
   const rules = tailscaleUdpRules(os).map((r) => `  - ${r}`).join('\n')
-  return `# 1. TUN 路由排除（放进 tun 配置下，保持 strict-route: false）
+  return `# 1. 保持 TUN 常开，排除内网与跨网虚拟网段（strict-route: false）
 tun:
+  enable: true
   strict-route: false
   route-exclude-address:
 ${cidrs}
 
-# 2. 让 EasyTier 和 Tailscale 的打洞直连流量不走代理（放在普通分流规则之前，用户自定义置顶规则之后）
+# 2. fake-ip 过滤（避免远程软件与国内镜像源卡在旧假 IP 上）
+dns:
+  fake-ip-filter:
+${fips}
+
+# 3. 跨网直连、远程软件与国内镜像直连（放在普通分流规则之前，用户自定义置顶规则之后）
 rules:
 ${rules}`
 }
@@ -646,7 +685,8 @@ export function patchTunExcludeYaml(text: string, opts: { disableStrictRoute?: b
  */
 export function patchClashScriptJs(text: string, os: HostOS): string {
   const rules = tailscaleUdpRules(os)
-  if (rules.every((r) => text.includes(r))) return text
+  const fips = [...REQUIRED_FAKE_IP_FILTERS]
+  if (rules.every((r) => text.includes(r)) && fips.every((f) => text.includes(f))) return text
 
   const wrapper = `${SCRIPT_BEGIN}
 function main(config, profileName) {
@@ -654,6 +694,10 @@ function main(config, profileName) {
     const tsRules = ${JSON.stringify(rules)};
     const cur = Array.isArray(config.rules) ? config.rules : [];
     config.rules = [...tsRules, ...cur.filter((r) => !tsRules.includes(r))];
+    if (!config.dns || typeof config.dns !== "object") config.dns = {};
+    const addFip = ${JSON.stringify(fips)};
+    const curFip = Array.isArray(config.dns["fake-ip-filter"]) ? config.dns["fake-ip-filter"] : [];
+    config.dns["fake-ip-filter"] = [...curFip, ...addFip.filter((x) => !curFip.includes(x))];
   }
   return __labremoteUserMain(config, profileName);
 }
@@ -713,7 +757,11 @@ export async function getProxyTunStatus(): Promise<LocalProxyTunStatus> {
     const rules = tailscaleUdpRules(os)
     const hasUdpDirect = rules.every((r) => runtimeYaml.includes(r) || scriptText.includes(r))
     if (!hasUdpDirect) {
-      issues.push('未给 EasyTier / Tailscale 打洞流量配置直连规则（可能经过代理 TUN 或中转导致延迟飙高）')
+      issues.push('未给 EasyTier / Tailscale / ToDesk 与国内软件源配置直连规则（可能经过代理 TUN 或故障节点导致卡顿/断连）')
+    }
+    const hasFakeIpFilter = REQUIRED_FAKE_IP_FILTERS.every((f) => runtimeYaml.includes(f) || scriptText.includes(f))
+    if (!hasFakeIpFilter) {
+      issues.push('未给远程软件与国内镜像源配置 fake-ip 过滤（重启 Clash 时容易卡在过期假 IP 上）')
     }
     return {
       detected: true,
@@ -794,7 +842,15 @@ export async function fixClashVergeTun(): Promise<{ status: LocalProxyTunStatus;
   const nextMerge = patchTunExcludeYaml(origMerge, { disableStrictRoute: false })
   const nextScript = patchClashScriptJs(origScript, os)
 
-  // 用 verge-mihomo -t 做干跑校验，确保语法和规则 100% 合法
+  // 严格幂等检查：所有目标配置都已存在且无变化时，绝不杀掉或重启 Clash Verge，避免打断现有代理与远程连接
+  const cfgChanged = !!nextCfg && nextCfg !== origCfg
+  const mergeChanged = !existsSync(mergePath) || nextMerge !== origMerge
+  const scriptChanged = !existsSync(scriptPath) || nextScript !== origScript
+  if (!cfgChanged && !mergeChanged && !scriptChanged) {
+    return { status: await getProxyTunStatus(), message: 'Clash Verge 共存与分流配置已是最新，无需重启' }
+  }
+
+  // 用 verge-mihomo -t 做干跑校验，确保语法、规则和 fake-ip-filter 100% 合法
   const mihomo = findMihomoBin()
   if (mihomo && existsSync(runtimePath)) {
     const runtimeText = await fs.readFile(runtimePath, 'utf8')
@@ -802,6 +858,14 @@ export async function fixClashVergeTun(): Promise<{ status: LocalProxyTunStatus;
     const rules = tailscaleUdpRules(os)
     if (!rules.every((r) => testYaml.includes(r))) {
       testYaml = testYaml.replace(/^rules:\r?\n/m, (m) => m + rules.map((r) => `- ${r}\n`).join(''))
+    }
+    const fipBlock = REQUIRED_FAKE_IP_FILTERS.map((f) => `    - "${f}"`).join('\n')
+    if (/^\s+fake-ip-filter:\s*\r?\n/m.test(testYaml)) {
+      testYaml = testYaml.replace(/^(\s+)fake-ip-filter:\s*\r?\n/m, (m, ind: string) => {
+        return m + REQUIRED_FAKE_IP_FILTERS.map((f) => `${ind}- "${f}"\n`).join('')
+      })
+    } else if (/^dns:\s*\r?\n/m.test(testYaml)) {
+      testYaml = testYaml.replace(/^dns:\s*\r?\n/m, (m) => `${m}  fake-ip-filter:\n${fipBlock}\n`)
     }
     const tmpFile = join(tmpdir(), `labremote-clash-check-${Date.now()}.yaml`)
     await fs.writeFile(tmpFile, testYaml, 'utf8')
