@@ -30,11 +30,12 @@ const MISMATCH_RECHECK = 60_000
 const LEARN_INTERVAL = 30 * 60_000
 const LEARN_INTERVAL_DEGRADED = 2 * 60_000
 
-const KIND_ORDER: Record<RouteKind, number> = { lan: 0, ipv6: 1, tailscale: 2, zerotier: 3, custom: 4, jump: 5 }
+const KIND_ORDER: Record<RouteKind, number> = { lan: 0, ipv6: 1, easytier: 2, tailscale: 3, zerotier: 4, custom: 5, jump: 6 }
 
 export const KIND_LABEL: Record<RouteKind, string> = {
   lan: '直连',
   ipv6: 'IPv6',
+  easytier: 'EasyTier',
   tailscale: 'Tailscale',
   zerotier: 'ZeroTier',
   custom: '备用地址',
@@ -147,11 +148,37 @@ async function verify(h: HostConfig, s: RouteStatus, useCacheOnly: boolean): Pro
   s.identity = identity
 }
 
-/** 按优先级选第一条能用的线路；主地址指纹不符且没有别的路时，仍然报告主地址（界面会显示「IP 被占用」） */
-function choose(statuses: RouteStatus[]): RouteStatus | null {
-  const usable = statuses.find((s) => s.latency !== null && s.identity !== 'mismatch')
-  if (usable) return usable
+/**
+ * 自动选路：
+ * 1. 主地址（校园网直连）可用且指纹无误时始终优先；
+ * 2. 主地址不可用时，在所有可用备用线路（IPv6 / EasyTier / Tailscale / ZeroTier / 手动地址）里
+ *    自动挑选实测延迟最低的那一条（例如 10 ms 的 EasyTier 自动胜过 600 ms 的 Tailscale）；
+ *    带滞回防抖：当前正在用的备用线路仍通时，只有新线路快 >=20 ms 且至少快 25% 才切换；
+ * 3. 上述都不通时才退回跳板机；
+ * 4. 主地址指纹不符且没有别的路时仍报告主地址（界面显示「IP 被占用」）。
+ */
+export function choose(statuses: RouteStatus[], prevActive?: RouteStatus | null): RouteStatus | null {
   const lan = statuses.find((s) => s.id === 'lan')
+  if (lan && lan.latency !== null && lan.identity !== 'mismatch') return lan
+
+  const alts = statuses
+    .filter((s) => s.kind !== 'lan' && s.kind !== 'jump' && s.latency !== null && s.identity !== 'mismatch')
+    .sort((a, b) => a.latency! - b.latency! || KIND_ORDER[a.kind] - KIND_ORDER[b.kind])
+  if (alts.length) {
+    const best = alts[0]
+    if (prevActive && prevActive.kind !== 'lan' && prevActive.kind !== 'jump') {
+      const cur = alts.find((s) => s.id === prevActive.id && s.address === prevActive.address)
+      if (cur && best.id !== cur.id) {
+        const curLat = cur.latency!
+        const bestLat = best.latency!
+        if (curLat - bestLat < 20 || bestLat > curLat * 0.75) return cur
+      }
+    }
+    return best
+  }
+
+  const jump = statuses.find((s) => s.kind === 'jump' && s.latency !== null)
+  if (jump) return jump
   return lan && lan.latency !== null ? lan : null
 }
 
@@ -180,7 +207,7 @@ export async function probe(hostId: string, depth = 0): Promise<ProbeResult> {
   // 检测期间主地址被改了（刚找到新 IP）：这次结果作废，按新地址再测一次
   if (store.getHost(hostId).host !== h.host && depth < 2) return probe(hostId, depth + 1)
 
-  const active = choose(statuses)
+  const active = choose(statuses, hostStates.get(hostId)?.active)
   setState(hostId, statuses, active, false)
   // 主地址不归 IP 查找模块管（经跳板机的主机、地址是主机名）时，用这里核对的结果
   if (lan && !r.identity && lan.identity && active?.id === 'lan') r.identity = lan.identity
@@ -229,9 +256,15 @@ async function plan(hostId: string): Promise<ConnectTarget[]> {
     await Promise.all(statuses.map((s) => verify(h, s, true)))
     const lan = statuses.find((s) => s.id === 'lan')
     if (lan && discoveryHandlesLan(h)) lan.identity = lanIdentity(hostId, lan.address)
-    setState(hostId, statuses, choose(statuses))
+    setState(hostId, statuses, choose(statuses, st?.active))
   }
-  const usable = statuses.filter((s) => s.latency !== null && s.identity !== 'mismatch')
+  const usable = statuses
+    .filter((s) => s.latency !== null && s.identity !== 'mismatch')
+    .sort((a, b) => {
+      // 主地址优先，其次备用线路按延迟从低到高，跳板机最后
+      const rank = (s: RouteStatus): number => (s.kind === 'lan' ? 0 : s.kind === 'jump' ? 2 : 1)
+      return rank(a) - rank(b) || a.latency! - b.latency! || KIND_ORDER[a.kind] - KIND_ORDER[b.kind]
+    })
   return usable.length ? usable.map(toTarget) : fallback()
 }
 
@@ -278,6 +311,10 @@ echo __LR_V6__
 ip -o -6 addr show scope global 2>/dev/null
 echo __LR_TS__
 command -v tailscale >/dev/null 2>&1 && tailscale ip -4 2>/dev/null | head -n 1
+echo __LR_ET__
+for b in "$(command -v easytier-cli 2>/dev/null)" "$HOME/.local/easytier/easytier-cli" /usr/local/bin/easytier-cli /usr/bin/easytier-cli; do
+  [ -n "$b" ] && [ -x "$b" ] && "$b" node 2>/dev/null | grep -i 'Virtual IP' && break
+done
 echo __LR_END__
 `
 
@@ -291,12 +328,15 @@ export interface LearnInfo {
   v4: IfAddr[]
   v6: IfAddr[]
   tailscale?: string
+  easytier?: string
 }
 
 /** 解析 `ip -o addr` 的输出 */
 export function parseLearn(out: string): LearnInfo {
   const [v4Part = '', rest = ''] = out.split('__LR_V6__')
-  const [v6Part = '', tsPart = ''] = rest.split('__LR_TS__')
+  const [v6Part = '', tsRest = ''] = rest.split('__LR_TS__')
+  const [tsPart = '', etRest = ''] = tsRest.split('__LR_ET__')
+  const etPart = etRest.split('__LR_END__')[0]
   const parse = (text: string): IfAddr[] =>
     text
       .split('\n')
@@ -304,7 +344,8 @@ export function parseLearn(out: string): LearnInfo {
       .filter((m): m is RegExpExecArray => !!m)
       .map((m) => ({ iface: m[1].replace(/@.*$/, ''), address: m[2].toLowerCase(), flags: m[3] }))
   const ts = /(100\.\d{1,3}\.\d{1,3}\.\d{1,3})/.exec(tsPart.split('__LR_END__')[0])?.[1]
-  return { v4: parse(v4Part), v6: parse(v6Part), tailscale: ts }
+  const et = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/.exec(etPart)?.[1]
+  return { v4: parse(v4Part), v6: parse(v6Part), tailscale: ts, easytier: et }
 }
 
 /**
@@ -345,6 +386,7 @@ export function nextRoutes(h: HostConfig, info: LearnInfo): HostRoute[] | null {
     learned.push({ id: `auto-${kind}`, kind, address, auto: true, learnedAt: prev?.address === address ? (prev.learnedAt ?? now) : now })
   }
   add('ipv6', pickIpv6(info, prevOf('ipv6')?.address))
+  add('easytier', info.easytier ?? info.v4.find((a) => /^(easytier|et_)/i.test(a.iface))?.address)
   add('tailscale', info.tailscale ?? info.v4.find((a) => /^tailscale/i.test(a.iface) && inCgnat(a.address))?.address)
   add('zerotier', info.v4.find((a) => /^zt/i.test(a.iface))?.address)
   const autoOld = old.filter((r) => r.auto)
@@ -386,10 +428,11 @@ function scheduleLearn(hostId: string, degraded: boolean): void {
 }
 
 /**
- * 读取地址的脚本只适用于 Linux（ip 命令）。自己加入「我的设备」的电脑由它自己更新地址，也不需要读
+ * 读取地址的脚本适用于 Linux（ip 命令）。
+ * 即使是加入「我的设备」的 Linux 电脑，如果它那边还没升级或未打开 LabRemote，主动连上时也允许补读 EasyTier / Tailscale 等新线路
  */
 function learnable(h: HostConfig): boolean {
-  return !h.deviceId && (!h.os || h.os === 'linux')
+  return !h.os || h.os === 'linux'
 }
 
 /** 读取服务器的网卡地址：更新自动线路；主地址不通时顺便找回新 IP */
@@ -416,11 +459,10 @@ export async function learn(hostId: string): Promise<LearnInfo | null> {
   }
 }
 
-/** 界面上点「读取服务器地址」：立即读一次，返回说明文字 */
+/** 界面或 CLI 触发「读取服务器地址」：立即读一次，返回说明文字 */
 export async function learnNow(hostId: string): Promise<string> {
   const h0 = store.getHost(hostId)
-  if (h0.deviceId) return '这台电脑是在它自己的 LabRemote 里加入的，地址由它自己更新（开着 LabRemote 时每分钟检查一次）'
-  if (h0.os && h0.os !== 'linux') return '只能读取 Linux 服务器的地址。在这台电脑上打开 LabRemote →「设置 → 本机」加入我的设备，地址会自动更新'
+  if (h0.os && h0.os !== 'linux') return '只能直接读取 Linux 服务器的地址。在这台电脑上打开 LabRemote →「设置 → 本机」加入我的设备，地址会自动更新'
   lastLearn.set(hostId, Date.now())
   const info = await learn(hostId)
   if (!info) throw new Error('没有读到服务器的网卡地址（服务器上需要有 ip 命令）')
@@ -428,7 +470,7 @@ export async function learnNow(hostId: string): Promise<string> {
   const auto = (h.routes ?? []).filter((r) => r.auto)
   if (h.autoRoutes === false) return '已关闭「自动记录备用线路」，没有保存读到的地址'
   if (!auto.length)
-    return '服务器上没有公网 IPv6，也没有装 Tailscale / ZeroTier。想在校外连接，可以在服务器上安装 Tailscale 并登录和这台电脑相同的账号'
+    return '服务器上没有公网 IPv6，也没有装 EasyTier / Tailscale / ZeroTier。想在校外连接，可以安装 EasyTier 或 Tailscale'
   return '已记录备用线路：' + auto.map((r) => `${routeLabel(r.kind)} ${r.address}`).join('，')
 }
 

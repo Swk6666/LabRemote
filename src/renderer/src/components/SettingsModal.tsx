@@ -217,6 +217,11 @@ function IntegrationTab() {
   const { settings } = useApp()
   const { toast } = useUi()
   const [prefix, setPrefix] = useState(settings.sshAliasPrefix)
+  const [cli, setCli] = useState<{ installed: boolean; path?: string; inPath: boolean; command: string } | null>(null)
+  const loadCli = (): Promise<void> => api.sys.cliStatus().then(setCli)
+  useEffect(() => {
+    void loadCli()
+  }, [])
   return (
     <div>
       <h3>~/.ssh/config</h3>
@@ -232,6 +237,35 @@ function IntegrationTab() {
       <AsyncButton className="primary" onClick={() => api.sys.writeSshConfig().then((p) => toast(`已更新 ${p}`, 'ok'))}>
         写入 ~/.ssh/config
       </AsyncButton>
+
+      <h3 style={{ marginTop: 22 }}>命令行工具（labremote）</h3>
+      <p className="muted small">
+        在终端里同样可以控制 LabRemote，与当前界面实时同步（支持 <code>labremote status</code>、<code>labremote probe</code>、<code>labremote route add/learn</code>、
+        <code>labremote ssh 主机</code>、<code>labremote desktop 主机</code>、<code>labremote doctor</code>、<code>labremote tun fix</code>，全部支持 <code>--json</code>）。
+      </p>
+      <div className="card">
+        <div className="kv">
+          <span>状态</span>
+          <span>{cli ? (cli.installed ? (cli.inPath ? '已安装（可直接使用）' : '已安装（需将目录加入 PATH）') : '未安装') : '检测中…'}</span>
+          <span>路径</span>
+          <span className="mono">{cli?.path ?? '-'}</span>
+        </div>
+        <div className="row">
+          <AsyncButton
+            className="primary"
+            onClick={async () => {
+              const r = await api.sys.installCli()
+              toast(r.message, 'ok')
+              await loadCli()
+            }}
+          >
+            {cli?.installed ? '更新 labremote 命令' : '安装 labremote 命令'}
+          </AsyncButton>
+          <AsyncButton className="ghost" onClick={() => api.sys.copy('labremote status').then(() => toast('已复制命令', 'ok'))}>
+            复制示例命令
+          </AsyncButton>
+        </div>
+      </div>
     </div>
   )
 }

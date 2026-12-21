@@ -355,14 +355,14 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
           >
             <label className="check">
               <input type="checkbox" checked={draft.autoRoutes !== false} onChange={(e) => set({ autoRoutes: e.target.checked })} />{' '}
-              连上服务器时自动记下它的公网 IPv6 / Tailscale / ZeroTier 地址作为备用线路（会同步到其他电脑）
+              连上服务器时自动记下它的公网 IPv6 / EasyTier / Tailscale / ZeroTier 地址作为备用线路（会同步到其他电脑）
             </label>
           </Field>
           {draft.autoRoutes !== false && autoRoutes.length > 0 && (
             <div className="wide route-edit-list">
               {autoRoutes.map((r) => (
                 <div key={r.id} className="route-auto-row">
-                  <b>{r.kind === 'ipv6' ? 'IPv6' : r.kind === 'tailscale' ? 'Tailscale' : r.kind === 'zerotier' ? 'ZeroTier' : '备用地址'}</b>
+                  <b>{r.kind === 'ipv6' ? 'IPv6' : r.kind === 'easytier' ? 'EasyTier' : r.kind === 'tailscale' ? 'Tailscale' : r.kind === 'zerotier' ? 'ZeroTier' : '备用地址'}</b>
                   <span className="mono flex1">{r.address}</span>
                   <span className="muted">自动记录{r.learnedAt ? ` · ${new Date(r.learnedAt).toLocaleDateString()}` : ''}</span>
                 </div>
@@ -376,6 +376,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
                   <select className="input" value={r.kind} onChange={(e) => patchRoute(r.id, { kind: e.target.value as HostRoute['kind'] })}>
                     <option value="custom">备用地址</option>
                     <option value="ipv6">IPv6</option>
+                    <option value="easytier">EasyTier</option>
                     <option value="tailscale">Tailscale</option>
                     <option value="zerotier">ZeroTier</option>
                   </select>

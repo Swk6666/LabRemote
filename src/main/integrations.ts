@@ -1,6 +1,6 @@
 // 与本机其他工具的集成：~/.ssh/config、系统终端、VS Code Remote-SSH
 import { app, shell } from 'electron'
-import { promises as fs, existsSync } from 'node:fs'
+import { promises as fs, existsSync, accessSync, constants as fsConst } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
@@ -193,4 +193,88 @@ export async function openVSCode(hostId: string, path?: string): Promise<void> {
 
 export function appInfo(): { version: string; platform: string; dataDir: string } {
   return { version: app.getVersion(), platform: process.platform, dataDir: store.dataDir }
+}
+
+// ---------- 命令行工具 `labremote` 安装 ----------
+
+function isWritableDir(dir: string): boolean {
+  try {
+    accessSync(dir, fsConst.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function cliJsPath(): string {
+  if (app.isPackaged) {
+    const unpacked = join(process.resourcesPath, 'app.asar.unpacked', 'out', 'main', 'cli.js')
+    if (existsSync(unpacked)) return unpacked
+  }
+  return join(__dirname, 'cli.js')
+}
+
+function cliInstallCandidates(): string[] {
+  const home = homedir()
+  if (process.platform === 'win32') {
+    const local = process.env['LOCALAPPDATA'] ?? join(home, 'AppData', 'Local')
+    return [join(local, 'LabRemote', 'bin', 'labremote.cmd')]
+  }
+  const dirs = process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin', join(home, '.local', 'bin')] : [join(home, '.local', 'bin'), '/usr/local/bin']
+  return dirs.map((d) => join(d, 'labremote'))
+}
+
+function inSystemPath(filePath: string): boolean {
+  const dir = join(filePath, '..').replace(/\/+$/, '')
+  const sep = process.platform === 'win32' ? ';' : ':'
+  return (process.env['PATH'] ?? '')
+    .split(sep)
+    .map((x) => x.replace(/\/+$/, ''))
+    .includes(dir)
+}
+
+export function cliStatus(): { installed: boolean; path?: string; inPath: boolean; command: string } {
+  for (const p of cliInstallCandidates()) {
+    if (existsSync(p)) return { installed: true, path: p, inPath: inSystemPath(p), command: 'labremote' }
+  }
+  return { installed: false, inPath: false, command: 'labremote' }
+}
+
+/** 安装或更新命令行启动脚本 `labremote`（经 ELECTRON_RUN_AS_NODE=1 执行内置 cli.js，不依赖系统 Node） */
+export async function installCli(): Promise<{ path: string; inPath: boolean; message: string }> {
+  const js = cliJsPath()
+  if (!existsSync(js)) throw new Error(`找不到命令行脚本：${js}`)
+  const execPath = process.execPath
+
+  if (process.platform === 'win32') {
+    const target = cliInstallCandidates()[0]
+    await fs.mkdir(join(target, '..'), { recursive: true })
+    const content = `@echo off\r\nset ELECTRON_RUN_AS_NODE=1\r\n"${execPath}" "${js}" %*\r\n`
+    await fs.writeFile(target, content, 'utf8')
+    const inPath = inSystemPath(target)
+    return {
+      path: target,
+      inPath,
+      message: inPath ? `已安装 ${target}` : `已安装到 ${target}（将该目录加入环境变量 PATH 后可在任意终端运行 labremote）`
+    }
+  }
+
+  const cands = cliInstallCandidates()
+  // 优先选已存在且可写的，或第一个可写的系统 bin 目录，否则回退到 ~/.local/bin
+  let target = cands.find((p) => existsSync(p) && isWritableDir(join(p, '..')))
+  target ??= cands.find((p) => existsSync(join(p, '..')) && isWritableDir(join(p, '..')))
+  target ??= join(homedir(), '.local', 'bin', 'labremote')
+  await fs.mkdir(join(target, '..'), { recursive: true })
+  const shQuote = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`
+  const script = `#!/bin/sh\n# Installed by LabRemote\nexec env ELECTRON_RUN_AS_NODE=1 ${shQuote(execPath)} ${shQuote(js)} "$@"\n`
+  await fs.writeFile(target, script, { mode: 0o755 })
+  await fs.chmod(target, 0o755).catch(() => {})
+  const inPath = inSystemPath(target)
+  return {
+    path: target,
+    inPath,
+    message: inPath
+      ? `已安装命令行工具：${target}（现在可以直接在终端运行 labremote status）`
+      : `已安装到 ${target}（把 ${join(target, '..')} 加入 PATH 后即可直接运行 labremote）`
+  }
 }

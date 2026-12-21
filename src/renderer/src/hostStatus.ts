@@ -42,6 +42,7 @@ export function statusText(s: HostStatus): string {
 export const ROUTE_ICON: Record<RouteKind, string> = {
   lan: 'server',
   ipv6: 'globe',
+  easytier: 'mesh',
   tailscale: 'mesh',
   zerotier: 'mesh',
   custom: 'plug',
@@ -51,6 +52,7 @@ export const ROUTE_ICON: Record<RouteKind, string> = {
 export const ROUTE_COLOR: Record<RouteKind, string> = {
   lan: 'blue',
   ipv6: 'teal',
+  easytier: 'green',
   tailscale: 'indigo',
   zerotier: 'orange',
   custom: 'gray',

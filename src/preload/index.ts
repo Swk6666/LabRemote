@@ -184,7 +184,9 @@ const api: Api = {
     openVSCode: call('sys:openVSCode'),
     copy: call('sys:copy'),
     info: call('sys:info'),
-    openDataDir: call('sys:openDataDir')
+    openDataDir: call('sys:openDataDir'),
+    cliStatus: call('sys:cliStatus'),
+    installCli: call('sys:installCli')
   }
 }
 

@@ -9,7 +9,8 @@ files:
   - '!**/*.map'
 # ssh2 自带的原生加速模块是可选的，加载失败会自动回退到纯 JS 实现，无需为 Electron 重新编译
 npmRebuild: false
-asarUnpack: []
+asarUnpack:
+  - out/main/cli.js
 mac:
   category: public.app-category.developer-tools
   # 没有 Apple 开发者证书：用临时签名（ad-hoc）。不签名的话，Apple 芯片的 Mac 下载后会提示「已损坏，无法打开」。

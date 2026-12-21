@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { HostOS, LocalProxyTunStatus, LocalTailscaleStatus, TailscalePeerInfo } from '../shared/types'
+import type { HostOS, LocalEasyTierStatus, LocalProxyTunStatus, LocalTailscaleStatus, TailscalePeerInfo } from '../shared/types'
 import { tcpProbe } from './tcp'
 
 /** 代理 TUN 模式必须排除的网段：私网段 + Tailscale + 教育网 IPv6 */
@@ -27,19 +27,26 @@ export function currentOs(): HostOS {
 }
 
 export function tailscaleUdpRules(os: HostOS): string[] {
+  const portRules = [
+    'AND,((NETWORK,udp),(DST-PORT,3478)),DIRECT',
+    'AND,((NETWORK,udp),(SRC-PORT,41641)),DIRECT',
+    'AND,((NETWORK,udp),(DST-PORT,41641)),DIRECT'
+  ]
   if (os === 'macos') {
     return [
+      ...portRules,
       'AND,((PROCESS-NAME,io.tailscale.ipn.macsys.network-extension),(NETWORK,udp)),DIRECT',
       'AND,((PROCESS-NAME,Tailscale),(NETWORK,udp)),DIRECT'
     ]
   }
   if (os === 'windows') {
     return [
+      ...portRules,
       'AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,udp)),DIRECT',
       'AND,((PROCESS-NAME,tailscale-ipn.exe),(NETWORK,udp)),DIRECT'
     ]
   }
-  return ['AND,((PROCESS-NAME,tailscaled),(NETWORK,udp)),DIRECT']
+  return [...portRules, 'AND,((PROCESS-NAME,tailscaled),(NETWORK,udp)),DIRECT']
 }
 
 export function clashTunSnippet(os: HostOS = currentOs()): string {
@@ -91,6 +98,69 @@ export async function findTailscaleCli(): Promise<string | null> {
 
 export function tailscaleDownloadUrl(): string {
   return 'https://tailscale.com/download'
+}
+
+// ---------- EasyTier ----------
+
+export async function findEasyTierCli(): Promise<string | null> {
+  const home = homedir()
+  const candidates: string[] = []
+  if (process.platform === 'win32') {
+    const pf = process.env['ProgramFiles'] ?? 'C:\\Program Files'
+    const local = process.env['LOCALAPPDATA'] ?? join(home, 'AppData', 'Local')
+    candidates.push(
+      join(home, '.local', 'easytier', 'easytier-cli.exe'),
+      join(pf, 'EasyTier', 'easytier-cli.exe'),
+      join(local, 'EasyTier', 'easytier-cli.exe')
+    )
+  } else {
+    candidates.push(join(home, '.local', 'easytier', 'easytier-cli'), '/usr/local/bin/easytier-cli', '/usr/bin/easytier-cli', '/opt/homebrew/bin/easytier-cli')
+  }
+  for (const c of candidates) if (existsSync(c)) return c
+  return which('easytier-cli')
+}
+
+/** 纯解析函数：解析 `easytier-cli node` 和 `easytier-cli peer` 的表格输出 */
+export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<LocalEasyTierStatus, 'installed'> {
+  const ip = /\|\s*Virtual IP\s*\|\s*(\d+\.\d+\.\d+\.\d+)/i.exec(nodeOut)?.[1]
+  const hostname = /\|\s*Hostname\s*\|\s*([^\s|]+)/i.exec(nodeOut)?.[1]
+  const peers: NonNullable<LocalEasyTierStatus['peers']> = []
+  for (const line of peerOut.split(/\r?\n/)) {
+    if (!line.trim().startsWith('|')) continue
+    const cols = line
+      .split('|')
+      .slice(1, -1)
+      .map((c) => c.trim())
+    if (cols.length < 4) continue
+    const ipv4 = /^(\d+\.\d+\.\d+\.\d+)/.exec(cols[0])?.[1]
+    if (!ipv4 || cols[2].toLowerCase() === 'local') continue
+    const lat = Number.parseFloat(cols[3])
+    peers.push({
+      ipv4,
+      hostname: cols[1],
+      cost: cols[2],
+      latencyMs: Number.isFinite(lat) ? Math.round(lat * 10) / 10 : undefined
+    })
+  }
+  return { running: !!ip, ip, hostname, peers: peers.length ? peers : undefined }
+}
+
+let etCache: { at: number; status: LocalEasyTierStatus } | null = null
+const ET_CACHE_MS = 5000
+
+export async function getEasyTierStatus(force = false): Promise<LocalEasyTierStatus> {
+  if (!force && etCache && Date.now() - etCache.at < ET_CACHE_MS) return etCache.status
+  const cli = await findEasyTierCli()
+  if (!cli) {
+    const status: LocalEasyTierStatus = { installed: false, running: false }
+    etCache = { at: Date.now(), status }
+    return status
+  }
+  const [n, p] = await Promise.all([run(cli, ['node'], 3000), run(cli, ['peer'], 3000)])
+  const parsed = n.code === 0 ? parseEasyTierOutputs(n.stdout, p.code === 0 ? p.stdout : '') : { running: false }
+  const status: LocalEasyTierStatus = { installed: true, ...parsed }
+  etCache = { at: Date.now(), status }
+  return status
 }
 
 interface TailscaleSnapshot {

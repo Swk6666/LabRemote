@@ -329,6 +329,8 @@ export function registerIpc(): void {
   handle('sys:copy', (_e, text: string) => clipboard.writeText(text))
   handle('sys:info', () => integ.appInfo())
   handle('sys:openDataDir', () => shell.openPath(store.dataDir).then(() => undefined))
+  handle('sys:cliStatus', () => integ.cliStatus())
+  handle('sys:installCli', () => integ.installCli())
 
   // ---- 主进程 -> 界面 推送 ----
   store.on('config-changed', () => broadcast('config:changed', store.getPublic()))

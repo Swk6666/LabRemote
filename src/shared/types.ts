@@ -293,6 +293,15 @@ export interface LocalProxyTunStatus {
   snippet: string
 }
 
+/** 本机 EasyTier 状态（国内低延迟 P2P 跨网组网） */
+export interface LocalEasyTierStatus {
+  installed: boolean
+  running: boolean
+  ip?: string
+  hostname?: string
+  peers?: { ipv4: string; hostname: string; cost: string; latencyMs?: number }[]
+}
+
 /** 本机作为被控电脑的状态（设置 →「本机」） */
 export interface LocalDevice {
   deviceId: string
@@ -316,6 +325,8 @@ export interface LocalDevice {
   moonlight: boolean
   /** 本机 Tailscale 状态（跨网连接） */
   tailscale?: LocalTailscaleStatus
+  /** 本机 EasyTier 状态（国内低延迟跨网连接） */
+  easytier?: LocalEasyTierStatus
   /** 本机代理 TUN 兼容检测（仅在检测到 TUN 或 Clash Verge 时有意义） */
   proxyTun?: LocalProxyTunStatus
   /** 本机现在的地址：主地址 + 自动记录的线路 */
@@ -335,9 +346,9 @@ export interface ExecResult {
 
 /**
  * 线路类型：lan 是主机设置里的主地址；jump 是经跳板机；其余是备用线路。
- * 自动选择的优先级：lan > ipv6 > tailscale > zerotier > custom > jump
+ * 自动选择：主地址（lan）通时始终优先；否则在可用备用线路中自动选延迟最低的；都不可用时回退跳板机
  */
-export type RouteKind = 'lan' | 'ipv6' | 'tailscale' | 'zerotier' | 'custom' | 'jump'
+export type RouteKind = 'lan' | 'ipv6' | 'easytier' | 'tailscale' | 'zerotier' | 'custom' | 'jump'
 
 /** 主机的备用线路（主地址和跳板机不在这里） */
 export interface HostRoute {

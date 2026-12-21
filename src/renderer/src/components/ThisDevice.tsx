@@ -7,7 +7,7 @@ import { ROUTE_COLOR, ROUTE_ICON } from '../hostStatus'
 import { JoinPanel } from './SyncPanels'
 import { AsyncButton, Field, Icon, Spinner, Tile, useUi } from './ui'
 
-const KIND_LABEL: Partial<Record<RouteKind, string>> = { lan: '校园网', ipv6: '公网 IPv6', tailscale: 'Tailscale', zerotier: 'ZeroTier', custom: '其他网卡' }
+const KIND_LABEL: Partial<Record<RouteKind, string>> = { lan: '校园网', ipv6: '公网 IPv6', easytier: 'EasyTier', tailscale: 'Tailscale', zerotier: 'ZeroTier', custom: '其他网卡' }
 
 function Check(props: { ok: boolean; title: string; detail: ReactNode; children?: ReactNode; warn?: boolean }) {
   const state = props.ok ? 'ok' : props.warn ? 'warn' : 'off'
@@ -88,7 +88,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
   const os = OS_LABEL[d.os]
   const isMac = d.os === 'macos'
   const ready = d.ssh.running && d.ssh.keyAuthorized
-  const hasMesh = d.addresses.some((a) => a.kind === 'tailscale' || a.kind === 'zerotier')
+  const hasMesh = d.addresses.some((a) => a.kind === 'easytier' || a.kind === 'tailscale' || a.kind === 'zerotier')
   const others = config.hosts.filter((h) => h.deviceId && h.deviceId !== settings.deviceId)
   const shareOpts = () => ({ name: name.trim() || undefined, sunshineUser: sunUser.trim() || undefined, sunshinePassword: sunPass || undefined })
 
@@ -385,6 +385,26 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
               </>
             )}
           </Check>
+
+          {d.easytier?.installed && (
+            <Check
+              ok={d.easytier.running}
+              warn
+              title="跨网连接（EasyTier）"
+              detail={
+                d.easytier.running ? (
+                  <>
+                    已在线{d.easytier.ip && <span className="mono"> · {d.easytier.ip}</span>}
+                    {d.easytier.peers?.length
+                      ? ` · 已连 ${d.easytier.peers.map((x) => `${x.hostname}(${x.cost}${x.latencyMs != null ? ` ${x.latencyMs}ms` : ''})`).join('、')}`
+                      : '（国内 P2P 组网，延迟低）'}
+                  </>
+                ) : (
+                  '已安装但后台服务未运行'
+                )
+              }
+            />
+          )}
 
           {d.proxyTun?.detected && (
             <Check

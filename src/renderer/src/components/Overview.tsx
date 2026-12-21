@@ -149,12 +149,12 @@ function RoutesCard({ host }: { host: HostConfig }) {
     <div className="card routes-card">
       <div className="card-title">
         <Tile icon="route" color="teal" /> 连接线路
-        <span className="muted small routes-mode">自动选择：能直连就直连，连不上自动换下一条</span>
+        <span className="muted small routes-mode">自动选择：主地址优先，校外自动挑延迟最低的线路</span>
         <span className="flex1" />
-        {st.online && !host.deviceId && feats.stats && (
+        {st.online && feats.stats && (
           <AsyncButton
             className="small"
-            title="经当前线路连上服务器，读取它的公网 IPv6 / Tailscale / ZeroTier 地址，记为备用线路（会同步到其他电脑）"
+            title="经当前线路连上服务器，读取它的公网 IPv6 / EasyTier / Tailscale / ZeroTier 地址，记为备用线路（会同步到其他电脑）"
             onClick={async () => {
               const msg = await api.net.learnRoutes(host.id)
               toast(msg, 'ok')

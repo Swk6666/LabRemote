@@ -252,5 +252,7 @@ export interface Api {
     copy(text: string): Promise<void>
     info(): Promise<{ version: string; platform: string; dataDir: string }>
     openDataDir(): Promise<void>
+    cliStatus(): Promise<{ installed: boolean; path?: string; inPath: boolean; command: string }>
+    installCli(): Promise<{ path: string; inPath: boolean; message: string }>
   }
 }

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import appIcon from '../../build/linux-icons/256x256.png?asset'
 import { store } from './store'
 import { registerIpc } from './ipc'
+import { startCliServer, stopCliServer } from './cli-server'
 import { dropAllConns as dropTransferConns, flush as flushTransfers } from './transfers'
 import { initSync } from './sync'
 import { dropAll, dropPersistentTerminals } from './ssh'
@@ -102,6 +103,15 @@ if (!app.requestSingleInstanceLock()) {
     store.on('settings-changed', applyAppearance)
     nativeTheme.on('updated', () => mainWindow?.setBackgroundColor(windowBackground()))
     registerIpc()
+    void startCliServer(() => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
+      } else if (app.isReady()) {
+        createWindow()
+      }
+    }).catch((e) => console.error('启动本地 CLI 服务失败', e))
     initSync()
     buildMenu()
     createWindow()
@@ -124,6 +134,7 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true
     e.preventDefault()
     void Promise.race([flushTransfers(), new Promise((r) => setTimeout(r, 2000))]).finally(() => {
+      stopCliServer()
       stopAll()
       dropAll()
       app.quit()
