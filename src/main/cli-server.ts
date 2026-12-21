@@ -124,6 +124,23 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         peers: Array.isArray(params.peers) ? params.peers.map(String) : undefined
       })
 
+    case 'device.setPassphrase':
+      return setupAll.setGroupPassphrase({
+        passphrase: String(params.passphrase ?? ''),
+        mode: params.mode === 'client' || params.mode === 'host' ? params.mode : undefined
+      })
+
+    case 'device.joinPassphrase':
+      return setupAll.joinByPassphrase({
+        passphrase: String(params.passphrase ?? ''),
+        mode: params.mode === 'client' || params.mode === 'host' ? params.mode : undefined,
+        name: typeof params.name === 'string' ? params.name : undefined,
+        installSunshine: params.installSunshine !== false,
+        sunshineUser: typeof params.sunshineUser === 'string' ? params.sunshineUser : undefined,
+        sunshinePassword: typeof params.sunshinePassword === 'string' ? params.sunshinePassword : undefined,
+        peers: Array.isArray(params.peers) ? params.peers.map(String) : undefined
+      })
+
     case 'mesh.setup':
       return mesh.setupOneClickMesh({
         peers: Array.isArray(params.peers) ? params.peers.map(String) : undefined,

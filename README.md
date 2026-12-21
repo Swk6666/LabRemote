@@ -11,8 +11,8 @@
 - **端口转发**：Jupyter / TensorBoard / Gradio 等一键映射到本机并在浏览器打开，可设为自动启动
 - **快捷命令**：每台主机和通用的常用命令，一键在终端执行或直接获取输出
 - **自动选线路（校外也能连）**：像 ToDesk / UU 远程那样，校园网直连优先，连不上时在所有可用备用线路（公网 IPv6 / EasyTier / Tailscale / ZeroTier / 手动地址）里**自动挑选延迟最低的一条**（带防抖），全不通时再走跳板机。服务器的 IPv6 / EasyTier / Tailscale 地址在连上时自动记下并同步到其他电脑；每条线路都先核对主机指纹，不会连错机器。终端、文件、Moonlight、VS Code、`ssh lab` 都跟着当前线路走
-- **真正的一键全自动配置（控制端 / 被控端）**：新电脑打开 LabRemote 粘贴邀请码和 8 位配对码时直接勾选「加入并一键配置」（或在「设置 → 本机」点一次「一键配好这台电脑」/ 终端执行 `labremote setup`）：自动配置 Clash Verge TUN 共存（备份并严格保留置顶自定义规则）、提前下载 EasyTier 与匹配系统的 Sunshine 安装包，再通过**单次管理员密码弹窗**一次性装好 `openssh-server` / `tmux` / Sunshine 与 EasyTier 开机自启服务，自动授权公钥并用 `sunshine --creds` 初始化远程桌面账号（绕开浏览器欢迎页），随后通过 **EasyTier 内网加密直连同步**（绑定在 EasyTier 虚拟 IP 的双向 HMAC + AES-256-GCM 同步口）在几秒内自动出现在 Mac 列表里，**无需 Mac 开 SSH、无需第三台中转机、无需网盘**
-- **终端与 GUI 同步控制（`labremote` CLI）**：在「设置 → 系统集成」一键安装 `labremote` 命令后，可在终端用 `labremote setup / status / probe / route / ssh / desktop / doctor / tun fix / sunshine install` 控制 LabRemote，所有改动与 GUI 实时同步（均支持 `--json`）
+- **个人口令免微信一键加入 + 真正的一键全自动配置**：在任意一台老电脑的「设置 → 本机」点一次「设置设备组口令」（用 `scrypt` 强派生为设备组密钥，不存明文），以后新电脑装完打开 LabRemote **只需输入这句个人口令**点「用口令一键加入并配置」（或终端执行 `labremote join <口令>`）：自动配好 Clash Verge TUN 常开三层分流与 `fake-ip-filter`、提前下载 EasyTier 与匹配系统的 Sunshine 安装包，再通过**单次管理员密码弹窗**一次性装好 `openssh-server` / `tmux` / Sunshine 与 EasyTier 开机自启服务，经 **EasyTier 内网加密直连同步**（绑定虚拟 IP 的 `47995` 端口，双向 HMAC + AES-256-GCM）自动从任意一台在线老电脑拉回 SSH 密钥与主机列表，完成授权并推回上线，**彻底免微信传邀请码、无需 Mac 开 SSH、无需第三台中转机、无需网盘**
+- **终端与 GUI 同步控制（`labremote` CLI）**：在「设置 → 系统集成」一键安装 `labremote` 命令后，可在终端用 `labremote join / passphrase set / setup / status / probe / route / ssh / desktop / doctor / tun fix / sunshine install` 控制 LabRemote，所有改动与 GUI 实时同步（均支持 `--json`）
 - **我的设备（互相控制）**：Mac、Windows、几台 Ubuntu 之间互相远程桌面 / 终端 / 传文件，宿舍控制实验室、实验室控制宿舍都行。被控电脑上点一下「让其他电脑控制这台」，再用「添加电脑」生成邀请码，新电脑粘贴邀请码、输入配对码就加入了；电脑之间经 SSH 直接同步配置，不需要网盘。它的 IP 变了会自己更新
 - **一键远程桌面**：点「远程桌面」时没装 Moonlight 就自动下载安装（不需要管理员权限），没配对就自动配对，然后直接打开
 - **远程桌面悬浮球**：串流时屏幕边上有个像 iPhone 辅助触控的小圆球，点开就能看连接质量（延迟、抖动、丢包、画面编码和码率）、换分辨率 / 帧率、切换全屏和窗口、查看本机和远程系统的快捷键（那台电脑接了几块屏幕时，列出切到每块屏幕按哪个 F 键）；断开后**每次都问要不要锁定那台电脑的屏幕**（它已经自己锁上了就不再问）

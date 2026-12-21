@@ -118,6 +118,8 @@ export interface PublicConfig {
   globalSnippets: Snippet[]
   /** 已经加入「我的设备」（有设备组密钥）：电脑之间会直接同步配置 */
   inDeviceGroup?: boolean
+  /** 当前设备组是否已启用个人口令（启用后新电脑直接输入口令即可免邀请码加入） */
+  passphraseEnabled?: boolean
   /** 可选：自定义 EasyTier 引导/中继节点列表（为空则用内置国内公共节点，随配置同步） */
   meshPeers?: string[]
 }
@@ -139,6 +141,8 @@ export interface LocalSettings {
   deviceId?: string
   /** 打开了「让我的其他设备控制这台电脑」 */
   shareDevice?: boolean
+  /** 新电脑用口令加入时若老电脑暂时离线，记下标记；拉到老电脑配置后自动授权公钥并开启被控 */
+  pendingAutoShare?: boolean
   /** Windows 管理员账户：已经用管理员权限授权过的密钥（普通权限读不了那个文件，只能记下来） */
   deviceKeyAuthorized?: string
   /** 上次和我的其他电脑直接同步（经 SSH）的时间和结果 */

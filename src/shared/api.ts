@@ -201,6 +201,18 @@ export interface Api {
       sunshinePassword?: string
       peers?: string[]
     }): Promise<{ device: LocalDevice; message: string; macNeedsManualSsh?: boolean }>
+    /** 在老电脑上设置/更换个人设备组口令，并自动切换到口令派生的加密组网 */
+    setPassphrase(opts: { passphrase: string; mode?: 'host' | 'client' }): Promise<{ device: LocalDevice; message: string }>
+    /** 新电脑凭个人设备组口令免邀请码一键加入并配置（最多 1 次系统密码） */
+    joinPassphrase(opts: {
+      passphrase: string
+      mode?: 'host' | 'client'
+      name?: string
+      installSunshine?: boolean
+      sunshineUser?: string
+      sunshinePassword?: string
+      peers?: string[]
+    }): Promise<{ device: LocalDevice; message: string; pulledFromPeer?: boolean }>
     /** 读取当前正在进行或最近一次一键配置的进度（防止切换界面丢失进度） */
     setupProgress(): Promise<MeshSetupProgress | null>
     /** 一键傻瓜式配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/自启服务 + Sunshine 自动安装/初始化 + 同步） */

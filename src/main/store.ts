@@ -34,6 +34,8 @@ export interface FullConfig {
    * 只有加入了「我的设备」（拿到了这份配置）的电脑才有
    */
   groupKey?: string
+  /** 当前设备组密钥是否由个人口令派生（不存口令明文，只用于界面提示） */
+  passphraseEnabled?: boolean
   /** 自定义 EasyTier 引导/中继节点列表（随配置同步；留空使用内置国内公共节点） */
   meshPeers?: string[]
 }
@@ -144,6 +146,7 @@ class Store extends EventEmitter {
       keys: this.config.keys.map(({ privateKey: _p, passphrase, ...k }) => ({ ...k, hasPassphrase: !!passphrase })),
       globalSnippets: this.config.globalSnippets,
       inDeviceGroup: !!this.config.groupKey,
+      passphraseEnabled: !!this.config.passphraseEnabled,
       meshPeers: this.config.meshPeers
     }
   }
@@ -255,6 +258,13 @@ class Store extends EventEmitter {
       this.commit()
     }
     return this.config.groupKey
+  }
+
+  /** 设置设备组密钥（用于设置个人口令或新电脑凭口令加入；bump=false 时不刷新 updatedAt，避免新电脑覆盖老配置） */
+  setGroupKey(groupKey: string, opts: { bump?: boolean; passphraseEnabled?: boolean } = {}): void {
+    this.config.groupKey = groupKey
+    if (opts.passphraseEnabled !== undefined) this.config.passphraseEnabled = opts.passphraseEnabled
+    this.commit({ bump: opts.bump !== false, reason: opts.bump === false ? 'join-passphrase' : 'local' })
   }
 
   setGlobalSnippets(snippets: Snippet[]): void {

@@ -135,6 +135,8 @@ const api: Api = {
     fixClashVergeTun: call('device:fixClashVergeTun'),
     setupMesh: call('device:setupMesh'),
     setupAll: call('device:setupAll'),
+    setPassphrase: call('device:setPassphrase'),
+    joinPassphrase: call('device:joinPassphrase'),
     setupProgress: call('device:setupProgress'),
     setMeshPeers: call('device:setMeshPeers'),
     onMeshProgress: on('device:meshProgress')

@@ -34,6 +34,7 @@ import {
   windowsSunshineCredsSnippet
 } from './device'
 import {
+  deriveGroupKeyFromPassphrase,
   emitSetupProgress,
   installAndStartService,
   isLocalEasyTierGroupMatched,
@@ -41,7 +42,7 @@ import {
   windowsEasyTierServiceSnippet,
   writeLinuxEasyTierUnit
 } from './mesh-setup'
-import { ensureMeshSyncServer } from './mesh-sync'
+import { ensureMeshSyncServer, syncMeshPeers } from './mesh-sync'
 import { syncAll as peerSyncAll } from './peersync'
 
 export interface OneClickSetupOptions {
@@ -56,6 +57,12 @@ export interface OneClickSetupOptions {
   sunshineUser?: string
   sunshinePassword?: string
   peers?: string[]
+  /** 内部使用：新电脑用口令加入时，先经 EasyTier 从在线老电脑拉取配置与密钥，再执行授权与共享 */
+  joinFromPeerFirst?: boolean
+}
+
+export interface JoinPassphraseOptions extends Omit<OneClickSetupOptions, 'joinFromPeerFirst'> {
+  passphrase: string
 }
 
 export interface OneClickSetupResult {
@@ -63,6 +70,8 @@ export interface OneClickSetupResult {
   status: LocalEasyTierStatus
   clashFixed: boolean
   macNeedsManualSsh?: boolean
+  /** 用口令加入时，是否已从在线的老电脑成功拉取到设备组配置 */
+  pulledFromPeer?: boolean
   message: string
 }
 
@@ -88,6 +97,34 @@ export function setupThisDevice(opts: OneClickSetupOptions = {}): Promise<OneCli
     })
   }
   return runningAll
+}
+
+/** 在现有老电脑上设置/更换个人设备组口令，并自动把 EasyTier 切换到口令派生的加密网络 */
+export async function setGroupPassphrase(opts: { passphrase: string; mode?: 'host' | 'client' }): Promise<OneClickSetupResult> {
+  const newKey = deriveGroupKeyFromPassphrase(opts.passphrase)
+  const os = localOs()
+  const mode = opts.mode ?? (ownHost() ? 'host' : os === 'macos' ? 'client' : 'host')
+  store.setGroupKey(newKey, { bump: true, passphraseEnabled: true })
+  const res = await setupThisDevice({ mode, forceReconfigure: true })
+  return {
+    ...res,
+    message: `已启用设备组口令，${res.message}。以后新电脑只需输入同一口令即可免邀请码一键加入`
+  }
+}
+
+/** 新电脑凭个人设备组口令一键加入并配好（免微信传邀请码、最多 1 次系统密码弹窗、且绝不覆盖老配置） */
+export async function joinByPassphrase(opts: JoinPassphraseOptions): Promise<OneClickSetupResult> {
+  const newKey = deriveGroupKeyFromPassphrase(opts.passphrase)
+  const sameGroup = store.getFull().groupKey === newKey
+  if (!sameGroup) {
+    // 若是全新电脑（hosts/keys 为空），updatedAt 保持 0，确保只拉取老电脑配置、绝不反向覆盖老配置
+    store.setGroupKey(newKey, { bump: false, passphraseEnabled: true })
+  }
+  return setupThisDevice({
+    ...opts,
+    forceReconfigure: true,
+    joinFromPeerFirst: !sameGroup
+  })
 }
 
 async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResult> {
@@ -300,6 +337,20 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
     status.groupMatched = isLocalEasyTierGroupMatched()
     await ensureMeshSyncServer().catch(() => null)
 
+    // 4.5 口令加入模式：优先从在线老电脑拉取设备组配置（拿到原有 SSH 密钥和主机列表），再执行授权与共享
+    let pulledFromPeer = false
+    if (opts.joinFromPeerFirst) {
+      emitSetupProgress({ phase: 'sync', message: '已接入跨网网络，正在从在线的老电脑自动拉取密钥与设备列表…' })
+      for (let i = 0; i < 16; i++) {
+        const mr = await syncMeshPeers().catch(() => ({ reached: 0, pulled: 0, pushed: 0 }))
+        if (mr.pulled > 0 || store.getFull().keys.length > 0) {
+          pulledFromPeer = true
+          break
+        }
+        await new Promise((r) => setTimeout(r, 1500))
+      }
+    }
+
     // 5. 配置 Sunshine 账号并启用自启（Linux / macOS 均无需 root）
     let finalSunUser = opts.sunshineUser?.trim()
     let finalSunPass = opts.sunshinePassword
@@ -344,35 +395,45 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
     }
 
     // 6. 被控模式：等待 SSH 就绪 → 自动授权密钥 → 加入「我的设备」
+    // 注意：口令加入时如果还没从任何老电脑拉到密钥，先记录 pendingAutoShare 等老电脑上线后自动完成，避免生成新密钥反向覆盖老配置！
     let sharedNow = false
+    let waitingPeerForShare = false
     if (wantHost && !macNeedsManualSsh) {
-      emitSetupProgress({ phase: 'sync', message: '正在授权密钥并把本机加入「我的设备」…' })
-      let sshReady = false
-      for (let i = 0; i < 20; i++) {
-        if ((await tcpProbe('127.0.0.1', port, 1000)) !== null) {
-          sshReady = true
-          break
+      if (opts.joinFromPeerFirst && !pulledFromPeer && store.getFull().keys.length === 0) {
+        waitingPeerForShare = true
+        store.updateSettings({ pendingAutoShare: true })
+      } else {
+        store.updateSettings({ pendingAutoShare: false })
+        emitSetupProgress({ phase: 'sync', message: '正在授权密钥并把本机加入「我的设备」…' })
+        let sshReady = false
+        for (let i = 0; i < 20; i++) {
+          if ((await tcpProbe('127.0.0.1', port, 1000)) !== null) {
+            sshReady = true
+            break
+          }
+          await new Promise((r) => setTimeout(r, 500))
         }
-        await new Promise((r) => setTimeout(r, 500))
+        if (!sshReady) throw new Error('SSH 服务还没有启动起来，请稍等几秒再点一次')
+        await authorizeKey()
+        await share({
+          name: opts.name,
+          sunshineUser: finalSunUser,
+          sunshinePassword: finalSunPass
+        })
+        sharedNow = true
       }
-      if (!sshReady) throw new Error('SSH 服务还没有启动起来，请稍等几秒再点一次')
-      await authorizeKey()
-      await share({
-        name: opts.name,
-        sunshineUser: finalSunUser,
-        sunshinePassword: finalSunPass
-      })
-      sharedNow = true
     } else {
       await refreshDevice().catch(() => {})
     }
 
     // 7. 等待 EasyTier 发现其他节点（最多等 5 秒），立即双向同步给 Mac 等其他设备
     emitSetupProgress({ phase: 'sync', message: '正在通过跨网直连同步设备列表…' })
-    for (let i = 0; i < 6; i++) {
-      const et = await getEasyTierStatus(true).catch(() => null)
-      if (et?.peers?.some((p) => p.ipv4 && p.ipv4 !== et.ip)) break
-      await new Promise((r) => setTimeout(r, 800))
+    if (!opts.joinFromPeerFirst) {
+      for (let i = 0; i < 6; i++) {
+        const et = await getEasyTierStatus(true).catch(() => null)
+        if (et?.peers?.some((p) => p.ipv4 && p.ipv4 !== et.ip)) break
+        await new Promise((r) => setTimeout(r, 800))
+      }
     }
     await ensureMeshSyncServer().catch(() => null)
     const syncMsg = await peerSyncAll().catch(() => '')
@@ -381,15 +442,21 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
     const parts: string[] = []
     if (clashFixed) parts.push('已配置 Clash TUN 共存')
     if (status.running && status.ip) parts.push(`跨网直连已就绪（${status.ip}）`)
+    if (pulledFromPeer) parts.push('已从在线设备拉取密钥与主机列表')
     if (sunshineInstalledNow) parts.push('已自动安装并初始化 Sunshine')
     else if (sunshineConfigured) parts.push('已自动初始化 Sunshine')
     if (sharedNow) parts.push('已开启 SSH 被控并加入我的设备')
-    if (macNeedsManualSsh) parts.push('请在刚打开的系统设置里开启「远程登录」后再点一次完成被控')
-    else if (syncMsg && /同步|发到|最新/.test(syncMsg)) parts.push(syncMsg)
+    if (waitingPeerForShare) {
+      parts.push('暂未找到在线老电脑：请确认口令一致且至少一台老电脑开着 LabRemote，连上后将自动拉取密钥并完成本机授权')
+    } else if (macNeedsManualSsh) {
+      parts.push('请在刚打开的系统设置里开启「远程登录」后再点一次完成被控')
+    } else if (syncMsg && /同步|发到|最新/.test(syncMsg)) {
+      parts.push(syncMsg)
+    }
 
     const message = (parts.join('，') || '本机配置完成') + sunshineNote
     emitSetupProgress({ phase: 'done', message })
-    return { device, status, clashFixed, macNeedsManualSsh, message }
+    return { device, status, clashFixed, macNeedsManualSsh, pulledFromPeer, message }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     emitSetupProgress({ phase: 'error', message: msg })

@@ -6,7 +6,7 @@
 //   4. 弹出一次原生管理员授权框，注册并启动开机自启后台服务（macOS LaunchDaemon / Linux systemd / Windows 计划任务）
 //   5. 等待虚拟网卡上线后刷新本机地址并同步给其他设备
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, scryptSync } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, promises as fs, readFileSync } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
@@ -63,6 +63,38 @@ export interface ReleaseAsset {
   name: string
   size: number
   browser_download_url: string
+}
+
+export const PASSPHRASE_MIN_LEN = 10
+
+/** 校验个人设备组口令强度（防止公共节点房间被弱口令碰撞） */
+export function validatePassphrase(raw: string): string {
+  const s = raw.trim()
+  if (s.length < PASSPHRASE_MIN_LEN) {
+    throw new Error(`设备组口令至少需要 ${PASSPHRASE_MIN_LEN} 个字符（建议 12 位以上字母 + 数字）`)
+  }
+  if (/^(.)\1+$/.test(s)) {
+    throw new Error('口令不能全为重复字符，请换一个更强的口令')
+  }
+  const lower = s.toLowerCase()
+  if (
+    '01234567890123456789'.includes(lower) ||
+    '98765432109876543210'.includes(lower) ||
+    'abcdefghijklmnopqrstuvwxyz'.includes(lower) ||
+    'qwertyuiopasdfghjklzxcvbnm'.includes(lower)
+  ) {
+    throw new Error('口令过于简单（连续字符容易被碰撞），请换一个包含字母和数字的强口令')
+  }
+  if (s.length < 12 && /^\d+$/.test(s)) {
+    throw new Error('短于 12 位的纯数字口令不够安全，请加上字母或增加到 12 位以上')
+  }
+  return s
+}
+
+/** 用内存困难 KDF（scrypt）把个人口令确定性派生为 32 字节设备组密钥（base64） */
+export function deriveGroupKeyFromPassphrase(passphrase: string): string {
+  const clean = validatePassphrase(passphrase)
+  return scryptSync(clean, 'labremote-group-passphrase-v1', 32, { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }).toString('base64')
 }
 
 /** 从设备组密钥派生唯一的 EasyTier 网络名与加密密钥（所有加入同一「我的设备」的电脑结果完全一致） */

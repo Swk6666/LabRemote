@@ -134,6 +134,9 @@ function help(): void {
   tun fix                      一键配置 Clash Verge TUN 共存（自动备份，保留原有置顶规则）
   setup [--host|--client] [--no-sunshine] [--name 名称]
                                真正的一键全自动配置本机（Clash TUN + EasyTier + 单次授权装 SSH/tmux/Sunshine + 直连同步）
+  passphrase set <口令>        在当前设备组启用个人口令（免邀请码，新电脑直接输口令接入）
+  join <口令> [--host|--client] [--no-sunshine] [--name 名称]
+                               新电脑凭个人口令免微信一键加入设备组并完成全部本机配置
   mesh setup [--no-sunshine]   仅配置跨网直连（Clash TUN 共存 + EasyTier + 桌面端自动装/配 Sunshine）
   sunshine install [用户 密码]  自动下载安装 Sunshine（Ubuntu/Debian & Windows）并初始化账号启动
   sunshine setup [用户 密码]    一键写入/初始化本机 Sunshine 网页账号并重启（绕开网页欢迎页）
@@ -431,6 +434,38 @@ async function main(): Promise<void> {
       return
     }
     throw new Error('用法：labremote tun fix')
+  }
+
+  if (cmd === 'passphrase') {
+    const sub = positional[1]
+    const pw = positional[2]
+    if (sub === 'set' && pw) {
+      const mode = flags['client'] ? 'client' : flags['host'] ? 'host' : undefined
+      if (!asJson) console.error(c.dim('正在启用个人设备组口令并切换加密跨网直连...'))
+      const r = await rpc<{ message: string; device: unknown }>(ctl, 'device.setPassphrase', { passphrase: pw, mode }, 600_000)
+      if (asJson) console.log(JSON.stringify(r, null, 2))
+      else console.log(c.green(r.message))
+      return
+    }
+    throw new Error('用法：labremote passphrase set <至少10位强口令> [--host|--client]')
+  }
+
+  if (cmd === 'join') {
+    const pw = positional[1]
+    if (!pw) throw new Error('用法：labremote join <设备组口令> [--host|--client] [--no-sunshine] [--name 名称]')
+    const mode = flags['client'] ? 'client' : flags['host'] ? 'host' : undefined
+    const noSunshine = !!flags['no-sunshine']
+    const name = typeof flags['name'] === 'string' ? flags['name'] : undefined
+    if (!asJson) console.error(c.dim('正在凭个人口令一键加入设备组并完成全部本机配置...'))
+    const r = await rpc<{ message: string; device: unknown; pulledFromPeer?: boolean }>(
+      ctl,
+      'device.joinPassphrase',
+      { passphrase: pw, mode, name, installSunshine: !noSunshine },
+      600_000
+    )
+    if (asJson) console.log(JSON.stringify(r, null, 2))
+    else console.log(c.green(r.message))
+    return
   }
 
   if (cmd === 'setup') {

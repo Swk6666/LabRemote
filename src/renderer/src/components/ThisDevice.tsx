@@ -88,6 +88,10 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
   const [checking, setChecking] = useState(false)
   const [invite, setInvite] = useState<DeviceInvite | null>(null)
   const [showJoin, setShowJoin] = useState(false)
+  const [showPassBox, setShowPassBox] = useState(false)
+  const [pass1, setPass1] = useState('')
+  const [pass2, setPass2] = useState('')
+  const [showPassText, setShowPassText] = useState(false)
   const [showMore, setShowMore] = useState(false)
   const [meshProg, setMeshProg] = useState<MeshSetupProgress | null>(null)
   const [sunProg, setSunProg] = useState<SunshineInstallProgress | null>(null)
@@ -204,6 +208,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
         <div className="card-title">
           <Tile icon={allReady ? 'check' : 'mesh'} color={allReady ? 'green' : 'blue'} /> 一键配置本机
           {allReady && <span className="pill ok">全部就绪</span>}
+          {config.passphraseEnabled && <span className="pill ok">口令已启用</span>}
           {d.shared && <span className="pill ok">已开启被控</span>}
           {et?.running && et.ip && (
             <span className={`pill ${et.groupMatched ? 'ok' : ''}`}>
@@ -286,25 +291,39 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
                   ? '一键配好这台电脑（被控）'
                   : '一键配好跨网直连（控制端）'}
           </AsyncButton>
-          <AsyncButton
-            className={allReady ? 'primary' : ''}
-            onClick={async () => {
+          <button
+            type="button"
+            className="btn"
+            disabled={meshBusy}
+            onClick={() => {
+              setInvite(null)
               setShowJoin(false)
-              setInvite(await api.device.createInvite())
+              setShowPassBox((v) => !v)
             }}
           >
-            <Icon name="plus" size={14} /> 添加电脑
-          </AsyncButton>
+            <Icon name="key" size={14} /> {config.passphraseEnabled ? '更换设备组口令' : '设置设备组口令'}
+          </button>
           <button
             type="button"
             className="btn"
             onClick={() => {
               setInvite(null)
+              setShowPassBox(false)
               setShowJoin((v) => !v)
             }}
           >
-            用邀请码加入…
+            口令 / 邀请码加入…
           </button>
+          <AsyncButton
+            className="ghost"
+            onClick={async () => {
+              setShowJoin(false)
+              setShowPassBox(false)
+              setInvite(await api.device.createInvite())
+            }}
+          >
+            <Icon name="plus" size={14} /> 生成邀请码
+          </AsyncButton>
           {config.inDeviceGroup && (
             <AsyncButton className="ghost" onClick={async () => { toast(await api.sync.peerNow(), 'ok'); refreshProbes(true) }} title="立即经 EasyTier 与 SSH 同步设备列表">
               <Icon name="sync" size={14} /> 立即同步
@@ -328,6 +347,80 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
             onUnifyMesh={() => runOneClickSetup(d.shared ? 'host' : mode, true)}
             onClose={() => setInvite(null)}
           />
+        )}
+
+        {showPassBox && (
+          <div className="invite-box">
+            <div className="form-grid device-form">
+              <Field
+                label="个人设备组口令（至少 10 位，建议 12 位以上字母 + 数字）"
+                wide
+                hint="不保存明文口令（用 scrypt 强派生为设备组密钥）。设置后，以后新电脑打开 LabRemote 直接手打这句口令就能免微信一键接入"
+              >
+                <div className="row">
+                  <input
+                    className="input flex1 mono"
+                    type={showPassText ? 'text' : 'password'}
+                    value={pass1}
+                    placeholder="例如 MyLab2026xxxx"
+                    autoComplete="off"
+                    spellCheck={false}
+                    onChange={(e) => setPass1(e.target.value)}
+                  />
+                  <button type="button" className="btn small ghost" onClick={() => setShowPassText((v) => !v)}>
+                    {showPassText ? '隐藏' : '显示'}
+                  </button>
+                </div>
+              </Field>
+              <Field label="再输入一次确认" wide>
+                <input
+                  className="input mono"
+                  type={showPassText ? 'text' : 'password'}
+                  value={pass2}
+                  placeholder="再次输入上面的口令"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => setPass2(e.target.value)}
+                />
+              </Field>
+            </div>
+            <div className="row">
+              <AsyncButton
+                className="small primary"
+                disabled={meshBusy || pass1.trim().length < 10 || pass1.trim() !== pass2.trim()}
+                onClick={async () => {
+                  if (pass1.trim() !== pass2.trim()) throw new Error('两次输入的口令不一致')
+                  if (
+                    config.inDeviceGroup &&
+                    !(await confirm(
+                      '启用/更换设备组口令会把本机 EasyTier 切换到新口令派生的加密网络（期间输入 1 次系统密码）。其他已有老电脑也输入一次同一口令即可切过来，之后所有新电脑都能直接凭口令免微信接入。是否继续？',
+                      { okText: '确认启用' }
+                    ))
+                  )
+                    return
+                  const pw = pass1.trim()
+                  setPass1('')
+                  setPass2('')
+                  setShowPassBox(false)
+                  setMeshProg({ phase: 'config', message: '正在派生口令密钥并切换加密组网…' })
+                  try {
+                    const res = await api.device.setPassphrase({ passphrase: pw, mode: d.shared ? 'host' : mode })
+                    setD(res.device)
+                    toast(res.message, 'ok')
+                    refreshProbes(true)
+                  } catch (e) {
+                    setMeshProg({ phase: 'error', message: errMsg(e) })
+                    throw e
+                  }
+                }}
+              >
+                <Icon name="check" size={14} /> 启用口令并自动切换组网
+              </AsyncButton>
+              <button type="button" className="btn small ghost" onClick={() => setShowPassBox(false)}>
+                取消
+              </button>
+            </div>
+          </div>
         )}
 
         {showJoin && (

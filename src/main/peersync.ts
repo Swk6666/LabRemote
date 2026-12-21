@@ -327,6 +327,12 @@ function schedule(ms: number): void {
   }, ms)
 }
 
+let onPulledAutoShare: (() => Promise<void>) | null = null
+
+export function setOnPulledAutoShare(fn: () => Promise<void>): void {
+  onPulledAutoShare = fn
+}
+
 export function initPeerSync(): void {
   setMeshSyncHandlers({
     onPulled: (dev) => report(`已通过 EasyTier 收到「${dev}」的配置更新`)
@@ -335,7 +341,13 @@ export function initPeerSync(): void {
   // 本机改了配置：尽快写进本机信箱、发给其他电脑；拉到别人的更新后，也转给还没拿到的电脑
   store.on('config-changed', (reason: string) => {
     void ensureMeshSyncServer().catch(() => {})
-    schedule(reason === 'sync-pull' ? 3000 : 1500)
+    if (reason === 'sync-pull' && store.getSettings().pendingAutoShare && store.getFull().keys.length > 0 && onPulledAutoShare) {
+      store.updateSettings({ pendingAutoShare: false })
+      void onPulledAutoShare().catch((e) => console.warn('拉取配置后自动开启被控失败：', e))
+    }
+    if (reason !== 'join-passphrase') {
+      schedule(reason === 'sync-pull' ? 3000 : 1500)
+    }
   })
   // 别的功能（终端、文件、检测）刚连上我的某台电脑：顺便核对一下它的信箱
   sshEvents.on('connected', (hostId: string, _t: unknown, client?: Client) => {

@@ -331,6 +331,8 @@ export function registerIpc(): void {
     return r.message
   })
   handle('device:setupAll', (_e, opts?: setupAll.OneClickSetupOptions) => setupAll.setupThisDevice(opts ?? {}))
+  handle('device:setPassphrase', (_e, opts: { passphrase: string; mode?: 'host' | 'client' }) => setupAll.setGroupPassphrase(opts))
+  handle('device:joinPassphrase', (_e, opts: setupAll.JoinPassphraseOptions) => setupAll.joinByPassphrase(opts))
   handle('device:setupProgress', () => mesh.getSetupProgress())
   handle('device:setMeshPeers', (_e, peers: string[]) => store.setMeshPeers(Array.isArray(peers) ? peers : []))
 
@@ -363,6 +365,11 @@ export function registerIpc(): void {
   moon.moonlightEvents.on('state', (s) => broadcast('moonlight:state', s))
   moon.moonlightEvents.on('paired', (s) => broadcast('moonlight:paired', s))
   discovery.discoveryEvents.on('state', (s) => broadcast('discovery:state', s))
+  peersync.setOnPulledAutoShare(async () => {
+    await device.authorizeKey()
+    await device.share({})
+    await peersync.syncAll()
+  })
   discovery.initDiscovery()
   routes.initRoutes()
   device.initDevice()

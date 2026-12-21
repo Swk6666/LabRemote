@@ -25,7 +25,7 @@ export function Welcome() {
               <button className="welcome-card" onClick={() => setMode('join')}>
                 <Tile icon="link" color="blue" large />
                 <b>加入我的设备</b>
-                <span className="muted small">已经有电脑在用 LabRemote：在那台电脑上点「添加电脑」，把邀请码和配对码填过来</span>
+                <span className="muted small">输入你的个人设备组口令即可免微信一键接入（也支持粘贴邀请码）</span>
               </button>
               <button className="welcome-card" onClick={() => openSettings('device')}>
                 <Tile icon="monitor" color="green" large />
@@ -58,7 +58,7 @@ export function Welcome() {
               <JoinPanel
                 onDone={async (r, autoSetupStarted) => {
                   // 已启动自动一键配置或本机是 Mac 时，不再弹出二次询问
-                  if (autoSetupStarted || isMac || r.upToDate) return
+                  if (autoSetupStarted || isMac || !r || r.upToDate) return
                   if (
                     await confirm('左侧列表里就是你的其他电脑。要让它们也能控制这台电脑吗？以后也可以在左下角「本机」里一键配置。', {
                       title: '已加入我的设备',

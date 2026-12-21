@@ -62,86 +62,161 @@ export function SyncDirSetup({ onDone }: { onDone?: () => void }) {
 }
 
 /** 从配置文件或配置码导入 */
-/** 新电脑加入我的设备：粘贴另一台电脑「添加电脑」给的邀请码，输入配对码（以前的配置码 + 导出密码也行） */
-export function JoinPanel({ onDone }: { onDone?: (r: JoinResult, autoSetupStarted: boolean) => void }) {
+/** 新电脑加入我的设备：默认用「个人设备组口令」免微信一键接入，也支持粘贴离线邀请码 */
+export function JoinPanel({ onDone }: { onDone?: (r: JoinResult | null, autoSetupStarted: boolean) => void }) {
   const { toast } = useUi()
   const { openSettings, refreshProbes } = useApp()
   const isMac = api.platform === 'darwin'
+  const [tab, setTab] = useState<'passphrase' | 'invite'>('passphrase')
+  const [passphrase, setPassphrase] = useState('')
+  const [showPass, setShowPass] = useState(false)
   const [text, setText] = useState('')
   const [pin, setPin] = useState('')
   const [autoSetup, setAutoSetup] = useState(true)
   const [setupMode, setSetupMode] = useState<'host' | 'client'>(isMac ? 'client' : 'host')
 
+  const modeSelector = (
+    <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
+      <button
+        type="button"
+        className={`btn small ${setupMode === 'host' ? 'primary' : ''}`}
+        onClick={() => setSetupMode('host')}
+      >
+        作为被控电脑（跨网 + SSH + 远程桌面全自动）
+      </button>
+      <button
+        type="button"
+        className={`btn small ${setupMode === 'client' ? 'primary' : ''}`}
+        onClick={() => setSetupMode('client')}
+      >
+        仅作为控制端（仅配跨网直连）
+      </button>
+    </div>
+  )
+
   return (
     <div className="form-grid">
-      <Field label="邀请码" wide hint="在已经用着 LabRemote 的电脑上：左下角「本机」→「添加电脑」，邀请码会自动复制，用微信 / QQ / 邮件发过来粘贴到这里">
-        <textarea className="input mono" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="LABREMOTE1:..." spellCheck={false} />
-      </Field>
-      <Field label="配对码" wide hint="那台电脑上显示的 8 位字母和数字，不区分大小写。以前导出的配置码在这里填导出密码">
-        <input className="input mono" value={pin} placeholder="例如 K7M2 QX9P" autoComplete="off" spellCheck={false} onChange={(e) => setPin(e.target.value)} />
-      </Field>
-      <div className="wide">
-        <label className="row" style={{ cursor: 'pointer', gap: 8 }}>
-          <input type="checkbox" checked={autoSetup} onChange={(e) => setAutoSetup(e.target.checked)} />
-          <span>
-            <b>加入后立即一键配好这台电脑</b>
-            <span className="muted small">（自动配置跨网直连，期间最多只需输 1 次系统密码）</span>
-          </span>
-        </label>
-        {autoSetup && (
-          <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className={`btn small ${setupMode === 'host' ? 'primary' : ''}`}
-              onClick={() => setSetupMode('host')}
-            >
-              作为被控电脑（跨网 + SSH + 远程桌面全自动）
-            </button>
-            <button
-              type="button"
-              className={`btn small ${setupMode === 'client' ? 'primary' : ''}`}
-              onClick={() => setSetupMode('client')}
-            >
-              仅作为控制端（仅配跨网直连）
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="wide row">
-        <AsyncButton
-          className="primary"
-          disabled={!text.trim() || !pin.trim()}
-          onClick={async () => {
-            const r = await api.sync.join(text, pin)
-            toast(
-              r.upToDate
-                ? '本机已经有这份配置了，是最新的'
-                : `已加入我的设备：共 ${r.hosts} 台电脑和服务器${r.kept ? `（本机原有的 ${r.kept} 台也保留了）` : ''}`,
-              'ok'
-            )
-            setText('')
-            setPin('')
-            if (autoSetup) {
-              // 打开「本机」面板实时展示一键配置进度（避免欢迎页卸载导致看不到进度）
-              openSettings('device')
-              onDone?.(r, true)
-              void api.device
-                .setupAll({ mode: setupMode })
-                .then((res) => {
-                  toast(res.message, 'ok')
-                  refreshProbes(true)
-                })
-                .catch((e) => {
-                  toast(e instanceof Error ? e.message : String(e), 'error')
-                })
-            } else {
-              onDone?.(r, false)
-            }
-          }}
+      <div className="wide row" style={{ gap: 8 }}>
+        <button
+          type="button"
+          className={`btn small ${tab === 'passphrase' ? 'primary' : ''}`}
+          onClick={() => setTab('passphrase')}
         >
-          <Icon name="check" /> {autoSetup ? '加入并一键配置' : '加入'}
-        </AsyncButton>
+          个人口令一键加入（推荐，免微信）
+        </button>
+        <button
+          type="button"
+          className={`btn small ${tab === 'invite' ? 'primary' : ''}`}
+          onClick={() => setTab('invite')}
+        >
+          用邀请码加入（离线备用）
+        </button>
       </div>
+
+      {tab === 'passphrase' ? (
+        <>
+          <Field
+            label="个人设备组口令"
+            wide
+            hint="输入你在老电脑「设置 → 本机 → 设置设备组口令」里设的口令（至少 10 位）。只要任意一台老电脑开着 LabRemote，就能自动拉回密钥和全部主机"
+          >
+            <div className="row">
+              <input
+                className="input flex1 mono"
+                type={showPass ? 'text' : 'password'}
+                value={passphrase}
+                placeholder="输入你设置的个人设备组口令"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setPassphrase(e.target.value)}
+              />
+              <button type="button" className="btn small ghost" onClick={() => setShowPass((v) => !v)}>
+                {showPass ? '隐藏' : '显示'}
+              </button>
+            </div>
+          </Field>
+          <div className="wide">
+            <div className="muted small">选择这台电脑的角色（全程最多只需输 1 次系统密码）：</div>
+            {modeSelector}
+          </div>
+          <div className="wide row">
+            <AsyncButton
+              className="primary"
+              disabled={passphrase.trim().length < 10}
+              onClick={async () => {
+                const pw = passphrase.trim()
+                setPassphrase('')
+                openSettings('device')
+                onDone?.(null, true)
+                void api.device
+                  .joinPassphrase({ passphrase: pw, mode: setupMode })
+                  .then((res) => {
+                    toast(res.message, 'ok')
+                    refreshProbes(true)
+                  })
+                  .catch((e) => {
+                    toast(e instanceof Error ? e.message : String(e), 'error')
+                  })
+              }}
+            >
+              <Icon name="check" /> 用口令一键加入并配置
+            </AsyncButton>
+          </div>
+        </>
+      ) : (
+        <>
+          <Field label="邀请码" wide hint="在已经用着 LabRemote 的电脑上：左下角「本机」→「添加电脑」，邀请码会自动复制，粘贴到这里">
+            <textarea className="input mono" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="LABREMOTE1:..." spellCheck={false} />
+          </Field>
+          <Field label="配对码" wide hint="那台电脑上显示的 8 位字母和数字，不区分大小写。以前导出的配置码在这里填导出密码">
+            <input className="input mono" value={pin} placeholder="例如 K7M2 QX9P" autoComplete="off" spellCheck={false} onChange={(e) => setPin(e.target.value)} />
+          </Field>
+          <div className="wide">
+            <label className="row" style={{ cursor: 'pointer', gap: 8 }}>
+              <input type="checkbox" checked={autoSetup} onChange={(e) => setAutoSetup(e.target.checked)} />
+              <span>
+                <b>加入后立即一键配好这台电脑</b>
+                <span className="muted small">（自动配置跨网直连，期间最多只需输 1 次系统密码）</span>
+              </span>
+            </label>
+            {autoSetup && modeSelector}
+          </div>
+          <div className="wide row">
+            <AsyncButton
+              className="primary"
+              disabled={!text.trim() || !pin.trim()}
+              onClick={async () => {
+                const r = await api.sync.join(text, pin)
+                toast(
+                  r.upToDate
+                    ? '本机已经有这份配置了，是最新的'
+                    : `已加入我的设备：共 ${r.hosts} 台电脑和服务器${r.kept ? `（本机原有的 ${r.kept} 台也保留了）` : ''}`,
+                  'ok'
+                )
+                setText('')
+                setPin('')
+                if (autoSetup) {
+                  openSettings('device')
+                  onDone?.(r, true)
+                  void api.device
+                    .setupAll({ mode: setupMode })
+                    .then((res) => {
+                      toast(res.message, 'ok')
+                      refreshProbes(true)
+                    })
+                    .catch((e) => {
+                      toast(e instanceof Error ? e.message : String(e), 'error')
+                    })
+                } else {
+                  onDone?.(r, false)
+                }
+              }}
+            >
+              <Icon name="check" /> {autoSetup ? '加入并一键配置' : '加入'}
+            </AsyncButton>
+          </div>
+        </>
+      )}
     </div>
   )
 }
