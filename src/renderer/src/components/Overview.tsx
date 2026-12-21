@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { OS_LABEL, type HostConfig, type MoonlightStatus, type SystemStats } from '../../../shared/types'
 import type { MoonlightState } from '../../../shared/api'
-import { api, errMsg, formatBytes, formatDuration } from '../api'
+import { api, errMsg, formatAgo, formatBytes, formatDuration } from '../api'
 import { useApp } from '../context'
 import { AsyncButton, Bar, Icon, Ring, Spinner, Tile, useUi } from './ui'
 import { useDiscoveryActions } from './DiscoveryBar'
@@ -169,6 +169,7 @@ function RoutesCard({ host }: { host: HostConfig }) {
         {routes.map((r) => {
           const isActive = st.online && active?.id === r.id
           const state = r.identity === 'mismatch' ? 'bad' : r.latency == null ? 'off' : 'ok'
+          const tsPeer = r.kind === 'tailscale' ? p?.tailscale?.peer : undefined
           return (
             <div key={r.id} className={`route-row ${isActive ? 'active' : ''} ${state}`}>
               <Tile icon={ROUTE_ICON[r.kind]} color={ROUTE_COLOR[r.kind]} />
@@ -176,17 +177,70 @@ function RoutesCard({ host }: { host: HostConfig }) {
                 <div className="route-name">
                   {r.kind === 'lan' ? '主地址' : r.label}
                   {r.auto && <span className="route-tag">自动记录</span>}
+                  {tsPeer?.online && tsPeer.connection === 'direct' && <span className="route-tag ok">直连</span>}
+                  {tsPeer?.online && tsPeer.connection === 'relay' && (
+                    <span className="route-tag">中转{tsPeer.relay ? ` · ${tsPeer.relay}` : ''}</span>
+                  )}
                   {isActive && <span className="route-tag current">正在使用</span>}
                 </div>
                 <div className="route-addr mono">{r.kind === 'jump' ? `经「${jumpName}」转到 ${hostPort(r.address, r.port)}` : hostPort(r.address, r.port)}</div>
               </div>
               <div className={`route-state ${state}`}>
-                {state === 'bad' ? '不是这台服务器' : r.latency == null ? '不通' : `${r.latency} ms`}
+                {state === 'bad'
+                  ? '不是这台服务器'
+                  : r.latency != null
+                    ? `${r.latency} ms`
+                    : r.kind === 'tailscale' && p?.tailscale && p.tailscale.localState !== 'running'
+                      ? p.tailscale.localInstalled
+                        ? '本机未启动'
+                        : '本机未安装'
+                      : tsPeer && !tsPeer.online
+                        ? `对方离线${tsPeer.lastSeenAt ? ` · ${formatAgo(tsPeer.lastSeenAt)}` : ''}`
+                        : '不通'}
               </div>
             </div>
           )
         })}
       </div>
+      {p?.tailscale && p.tailscale.localState !== 'running' && (
+        <div className="route-hint warn route-hint-action">
+          <Icon name="info" size={14} />
+          <span className="flex1">
+            {!p.tailscale.localInstalled
+              ? '这台主机有 Tailscale 线路，但这台电脑还没有安装 Tailscale'
+              : p.tailscale.localState === 'needsLogin'
+                ? '这台主机有 Tailscale 线路，但本机 Tailscale 还没有登录账号'
+                : p.tailscale.localState === 'starting'
+                  ? '本机 Tailscale 正在连接控制服务器，请稍候（或到「设置 → 本机」检查代理配置）'
+                  : '这台主机有 Tailscale 线路，但本机 Tailscale 当前处于停止状态'}
+          </span>
+          {!p.tailscale.localInstalled ? (
+            <AsyncButton className="small" onClick={() => api.device.tailscaleDownload()}>
+              下载 Tailscale
+            </AsyncButton>
+          ) : (
+            <AsyncButton
+              className="small primary"
+              onClick={async () => {
+                toast(await api.device.startTailscale(), 'ok')
+                refreshProbes()
+              }}
+            >
+              {p.tailscale.localState === 'needsLogin' ? '登录 Tailscale' : '开启 Tailscale'}
+            </AsyncButton>
+          )}
+        </div>
+      )}
+      {p?.tailscale?.localState === 'running' && p.tailscale.peer && !p.tailscale.peer.online && !st.online && (
+        <div className="route-hint warn">
+          <Icon name="info" size={14} />
+          <span>
+            「{host.name}」上的 Tailscale 当前离线
+            {p.tailscale.peer.lastSeenAt ? `（上次在线：${formatAgo(p.tailscale.peer.lastSeenAt)}）` : ''}。请确认那台电脑已开机，且那边的
+            Tailscale 与代理 TUN 配置正常
+          </span>
+        </div>
+      )}
       {slowRelay && (
         <div className="route-hint warn">
           <Icon name="info" size={14} /> Tailscale 延迟较高，可能没能打通直连、走的是海外中转服务器。终端还能用，远程桌面会很卡
@@ -221,15 +275,28 @@ function RoutesCard({ host }: { host: HostConfig }) {
 
 function OfflineCard({ host }: { host: HostConfig }) {
   const { toast } = useUi()
-  const { refreshProbes, discovery, probes } = useApp()
+  const { refreshProbes, discovery, probes, openSettings } = useApp()
   const disc = useDiscoveryActions(host)
   const scanning = discovery[host.id]?.status === 'scanning'
+  const ts = probes[host.id]?.tailscale
+  const canStartTs = !!ts && ts.localInstalled && ts.localState !== 'running'
   return (
     <div className="card offline-card">
       <div className="card-title">
         <span className="status-dot off" /> {(probes[host.id]?.routes?.length ?? 0) > 1 ? '所有线路都连不上' : `连不上 ${host.host}:${host.port}`}
       </div>
       <ul className="muted tips">
+        {canStartTs && (
+          <li>
+            <b>本机 Tailscale 还没有启动</b>：点下面「开启 Tailscale」即可走 Tailscale 连接这台主机。
+          </li>
+        )}
+        {ts?.localState === 'running' && ts.peer && !ts.peer.online && (
+          <li>
+            <b>对方 Tailscale 当前离线</b>
+            {ts.peer.lastSeenAt ? `（上次在线：${formatAgo(ts.peer.lastSeenAt)}）` : ''}：请检查那台电脑是否开机，或那边的 Tailscale / 代理 TUN 设置。
+          </li>
+        )}
         <li>
           服务器可能还没开机，或者 IP 变了（校园网 DHCP 可能会重新分配地址）。
           {disc.disabledReason
@@ -238,13 +305,27 @@ function OfflineCard({ host }: { host: HostConfig }) {
               ? '可以点「查找新 IP」按主机指纹找回它'
               : '连不上半分钟后会自动按主机指纹在网段里查找'}
         </li>
-        <li>确认本机也连在校园网上；在校外需要先连学校 VPN，或者在服务器上装 Tailscale（见下方「连接线路」）</li>
+        <li>确认本机也连在校园网上；在校外需要先连学校 VPN，或者在「设置 → 本机」检查 Tailscale 与代理 TUN 兼容状态</li>
         {!host.mac && <li>在主机设置 → 高级里填写 MAC 地址，可以尝试网络唤醒</li>}
       </ul>
       <div className="row">
+        {canStartTs && (
+          <AsyncButton
+            className="primary"
+            onClick={async () => {
+              toast(await api.device.startTailscale(), 'ok')
+              refreshProbes()
+            }}
+          >
+            {ts?.localState === 'needsLogin' ? '登录 Tailscale' : '开启 Tailscale'}
+          </AsyncButton>
+        )}
         <AsyncButton onClick={async () => refreshProbes()}>
           <Icon name="refresh" /> 重新检测
         </AsyncButton>
+        <button className="btn ghost" onClick={() => openSettings('device')}>
+          检查跨网与代理设置
+        </button>
         {host.mac && (
           <AsyncButton className="primary" onClick={() => api.net.wake(host.id).then((m) => toast(m, 'ok'))}>
             <Icon name="power" /> 发送唤醒包

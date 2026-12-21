@@ -176,6 +176,14 @@ export interface Api {
     enableControl(opts: { name?: string; sunshineUser?: string; sunshinePassword?: string }): Promise<{ device: LocalDevice; message: string }>
     /** 「添加电脑」：生成邀请码（已复制到剪贴板）和配对码 */
     createInvite(): Promise<DeviceInvite>
+    /** 启动本机 Tailscale（跨网连接）；需要登录时会自动打开浏览器 */
+    startTailscale(): Promise<string>
+    /** Linux：为 tailscaled 服务配置本机代理并重启（解决校园网直连控制服务器超时） */
+    configureTailscaleProxy(): Promise<string>
+    /** 打开 Tailscale 下载页 */
+    tailscaleDownload(): Promise<void>
+    /** 一键配置 Clash Verge Rev 与内网 / Tailscale 共存（自动备份与校验） */
+    fixClashVergeTun(): Promise<string>
   }
   forward: {
     list(): Promise<ActiveForward[]>

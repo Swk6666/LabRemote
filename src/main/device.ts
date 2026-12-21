@@ -18,6 +18,7 @@ import { tcpProbe } from './tcp'
 import { LEARN_SCRIPT, VIRTUAL_IFACE, inCgnat, nextRoutes, parseLearn, type IfAddr, type LearnInfo } from './routes'
 import { findMoonlight } from './moonlight'
 import { ipToInt, isIPv4 } from './discovery'
+import { getProxyTunStatus, getTailscaleStatus } from './network-helper'
 import { syncNow } from './sync'
 import { syncLocal } from './peersync'
 
@@ -422,13 +423,15 @@ export async function info(): Promise<LocalDevice> {
   const os = localOs()
   const port = sshPort()
   const own = ownHost()
-  const [sshUp, sunUp, sunInst, ml, learn, akp] = await Promise.all([
+  const [sshUp, sunUp, sunInst, ml, learn, akp, tailscale, proxyTun] = await Promise.all([
     tcpProbe('127.0.0.1', port, 1500),
     tcpProbe('127.0.0.1', SUNSHINE_STREAM_PORT, 1500),
     sunshineInstalled(),
     findMoonlight().catch(() => null),
     localLearnInfo(),
-    authorizedKeysPath()
+    authorizedKeysPath(),
+    getTailscaleStatus(true).catch(() => undefined),
+    getProxyTunStatus().catch(() => undefined)
   ])
   const key = deviceKey(false)
   const hk = sshUp !== null ? await localHostKey(port) : null
@@ -457,6 +460,8 @@ export async function info(): Promise<LocalDevice> {
       hasAccount: !!(own?.sunshine.username && own.sunshine.password)
     },
     moonlight: !!ml,
+    tailscale,
+    proxyTun,
     primary,
     addresses,
     keyName: key?.name

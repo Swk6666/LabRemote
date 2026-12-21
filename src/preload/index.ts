@@ -125,7 +125,11 @@ const api: Api = {
     openSunshineWeb: call('device:openSunshineWeb'),
     sunshineDownload: call('device:sunshineDownload'),
     enableControl: call('device:enableControl'),
-    createInvite: call('device:createInvite')
+    createInvite: call('device:createInvite'),
+    startTailscale: call('device:startTailscale'),
+    configureTailscaleProxy: call('device:configureTailscaleProxy'),
+    tailscaleDownload: call('device:tailscaleDownload'),
+    fixClashVergeTun: call('device:fixClashVergeTun')
   },
   forward: {
     list: call('forward:list'),

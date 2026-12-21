@@ -333,6 +333,104 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
           </Check>
 
           <Check
+            ok={d.tailscale?.state === 'running'}
+            warn
+            title="跨网连接（Tailscale）"
+            detail={
+              !d.tailscale?.installed ? (
+                '还没有安装：想在不同网络（校园网 / 家里 / 手机热点）间互联，在两台电脑上装 Tailscale 并登录同一账号即可'
+              ) : d.tailscale.state === 'running' ? (
+                <>
+                  已在线{d.tailscale.ip && <span className="mono"> · {d.tailscale.ip}</span>}
+                  {d.tailscale.tailnet && ` · ${d.tailscale.tailnet}`}（离开同一局域网也能自动切换互联）
+                </>
+              ) : d.tailscale.state === 'needsLogin' ? (
+                `已安装但还没有登录：点右侧登录并选择与其他电脑相同的账号${d.tailscale.hint ? `（${d.tailscale.hint}）` : ''}`
+              ) : d.tailscale.state === 'starting' ? (
+                `正在连接 Tailscale 控制服务器${d.tailscale.hint ? `（${d.tailscale.hint}）` : ''}${d.os === 'linux' && d.tailscale.localProxyUrl && !d.tailscale.hasProxyConfig ? `；校园网直连超时时可点右侧「为 Tailscale 配代理」` : ''}`
+              ) : (
+                `已安装但没有启动：开启后离开同一局域网也能自动互联${d.tailscale.hint ? `（${d.tailscale.hint}）` : ''}`
+              )
+            }
+          >
+            {!d.tailscale?.installed ? (
+              <AsyncButton className="small" onClick={() => api.device.tailscaleDownload()}>
+                下载 Tailscale
+              </AsyncButton>
+            ) : (
+              <>
+                {d.tailscale.state !== 'running' && (
+                  <AsyncButton
+                    className="small primary"
+                    onClick={async () => {
+                      toast(await api.device.startTailscale(), 'ok')
+                      await load()
+                    }}
+                  >
+                    {d.tailscale.state === 'needsLogin' ? '登录 Tailscale' : '开启 Tailscale'}
+                  </AsyncButton>
+                )}
+                {d.os === 'linux' && d.tailscale.state !== 'running' && d.tailscale.localProxyUrl && !d.tailscale.hasProxyConfig && (
+                  <AsyncButton
+                    className="small"
+                    title={`把本机代理 ${d.tailscale.localProxyUrl} 写进 tailscaled 服务（解决校园网直连控制服务器超时）`}
+                    onClick={async () => {
+                      toast(await api.device.configureTailscaleProxy(), 'ok')
+                      await load()
+                    }}
+                  >
+                    为 Tailscale 配代理
+                  </AsyncButton>
+                )}
+              </>
+            )}
+          </Check>
+
+          {d.proxyTun?.detected && (
+            <Check
+              ok={d.proxyTun.compatible}
+              warn
+              title="代理 TUN 兼容"
+              detail={
+                d.proxyTun.compatible
+                  ? d.proxyTun.app === 'clash-verge'
+                    ? 'Clash Verge 已配置共存（已排除内网和 Tailscale 网段并放行 UDP 打洞）'
+                    : '当前代理 TUN 未拦截内网与 Tailscale 网段'
+                  : `${d.proxyTun.issues.join('；')}${d.proxyTun.canAutoFix ? '。一键配置会先备份原文件，并严格保留你原有的置顶自定义规则' : ''}`
+              }
+            >
+              {!d.proxyTun.compatible && (
+                <>
+                  {d.proxyTun.canAutoFix && (
+                    <AsyncButton
+                      className="small primary"
+                      onClick={async () => {
+                        if (
+                          !(await confirm(
+                            '将自动备份 Clash Verge 原配置文件（*.bak-labremote），添加内网 / Tailscale / 教育网 IPv6 路由排除，并在原有自定义规则之后追加 Tailscale UDP 直连规则，校验通过后自动重启 Clash Verge。是否继续？',
+                            { okText: '一键配置' }
+                          ))
+                        )
+                          return
+                        toast(await api.device.fixClashVergeTun(), 'ok')
+                        await load()
+                      }}
+                    >
+                      一键配置共存
+                    </AsyncButton>
+                  )}
+                  <AsyncButton
+                    className="small"
+                    onClick={() => api.sys.copy(d.proxyTun!.snippet).then(() => toast('已复制代理 TUN 共存配置片段', 'ok'))}
+                  >
+                    复制配置
+                  </AsyncButton>
+                </>
+              )}
+            </Check>
+          )}
+
+          <Check
             ok={d.addresses.length > 0}
             warn={!hasMesh}
             title="网络地址"

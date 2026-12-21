@@ -250,6 +250,49 @@ export interface MoonlightInstallProgress {
   message?: string
 }
 
+/** 本机 Tailscale 状态（设置 →「本机」与主机概览提示用） */
+export interface LocalTailscaleStatus {
+  installed: boolean
+  /** running 已在线；stopped 已安装未启动；needsLogin 需登录；starting 启动中或连不上控制服务器；unavailable 未安装或后台未运行 */
+  state: 'running' | 'stopped' | 'needsLogin' | 'starting' | 'unavailable'
+  ip?: string
+  tailnet?: string
+  authUrl?: string
+  /** Linux 上检测到本机运行着本地 HTTP 代理时记录其地址（用于一键给 tailscaled 配代理） */
+  localProxyUrl?: string
+  /** Linux 上 tailscaled 是否已配置代理 */
+  hasProxyConfig?: boolean
+  hint?: string
+}
+
+/** 从本机 Tailscale 看到的对端状态 */
+export interface TailscalePeerInfo {
+  online: boolean
+  /** 上次在线时间戳（毫秒），在线时为空 */
+  lastSeenAt?: number
+  /** direct 直连打洞；relay 经中转服务器 */
+  connection?: 'direct' | 'relay'
+  /** 中转区域代码（如 hkg / sin / nue） */
+  relay?: string
+}
+
+/** 本机代理软件 TUN 模式与内网/Tailscale 的兼容状态 */
+export interface LocalProxyTunStatus {
+  /** 是否检测到代理 TUN 网卡或 Clash Verge */
+  detected: boolean
+  /** TUN 虚拟网卡当前是否开启 */
+  tunActive: boolean
+  app?: 'clash-verge' | 'other'
+  /** 是否已排除内网和 Tailscale 网段并放行 Tailscale UDP */
+  compatible: boolean
+  /** 检测到的问题说明 */
+  issues: string[]
+  /** 检测到 Clash Verge 配置目录时支持一键修复 */
+  canAutoFix: boolean
+  /** 给其他代理软件参考的配置片段 */
+  snippet: string
+}
+
 /** 本机作为被控电脑的状态（设置 →「本机」） */
 export interface LocalDevice {
   deviceId: string
@@ -271,6 +314,10 @@ export interface LocalDevice {
   }
   sunshine: { running: boolean; installed: boolean; webPort: number; hasAccount: boolean }
   moonlight: boolean
+  /** 本机 Tailscale 状态（跨网连接） */
+  tailscale?: LocalTailscaleStatus
+  /** 本机代理 TUN 兼容检测（仅在检测到 TUN 或 Clash Verge 时有意义） */
+  proxyTun?: LocalProxyTunStatus
   /** 本机现在的地址：主地址 + 自动记录的线路 */
   primary?: string
   addresses: { kind: RouteKind; address: string; iface: string }[]
@@ -334,6 +381,12 @@ export interface ProbeResult {
   route?: string
   /** 所有线路的检测结果，按优先级排列 */
   routes?: RouteStatus[]
+  /** 当主机有 Tailscale 线路时，附带本机 Tailscale 状态与对端在线信息，方便界面提示 */
+  tailscale?: {
+    localState: LocalTailscaleStatus['state']
+    localInstalled: boolean
+    peer?: TailscalePeerInfo
+  }
 }
 
 /** 按主机指纹查找服务器新 IP 的状态 */

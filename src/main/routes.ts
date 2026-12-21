@@ -13,13 +13,14 @@
 import { EventEmitter } from 'node:events'
 import type { HostConfig, HostRoute, ProbeResult, RouteKind, RouteStatus } from '../shared/types'
 import { store } from './store'
-import { tcpProbe } from './tcp'
+import { sshProbe, sunshineProbe } from './tcp'
 import { exec, setRoutePlanner, sshEvents, type ConnectTarget } from './ssh'
 import { adoptIp, isIPv4, ipToInt, keyscan, lanIdentity, observe } from './discovery'
+import { getTailscaleOverviewFor } from './network-helper'
 
 export const routeEvents = new EventEmitter()
 
-const PROBE_TIMEOUT = 1500
+const PROBE_TIMEOUT = 2500
 /** 规划连接时，上次检测结果在这个时间内就直接用 */
 const PLAN_FRESH = 10_000
 /** 备用线路的身份确认：正常 10 分钟一次，指纹不符时 1 分钟后再看 */
@@ -102,7 +103,7 @@ async function jumpReach(jumpHostId: string, depth = 0): Promise<number | null> 
   }
   if (depth > 3) return null
   const lat = await Promise.all(
-    candidates(j).map((c) => (c.kind === 'jump' ? jumpReach(j.jumpHostId!, depth + 1) : tcpProbe(c.address, c.port, PROBE_TIMEOUT)))
+    candidates(j).map((c) => (c.kind === 'jump' ? jumpReach(j.jumpHostId!, depth + 1) : sshProbe(c.address, c.port, PROBE_TIMEOUT)))
   )
   const ok = lat.filter((x): x is number => x !== null)
   return ok.length ? Math.min(...ok) : null
@@ -111,7 +112,7 @@ async function jumpReach(jumpHostId: string, depth = 0): Promise<number | null> 
 async function measure(h: HostConfig, list: RouteStatus[]): Promise<void> {
   await Promise.all(
     list.map(async (s) => {
-      s.latency = s.kind === 'jump' ? await jumpReach(h.jumpHostId!) : await tcpProbe(s.address, s.port, PROBE_TIMEOUT)
+      s.latency = s.kind === 'jump' ? await jumpReach(h.jumpHostId!) : await sshProbe(s.address, s.port, PROBE_TIMEOUT)
     })
   )
 }
@@ -187,10 +188,18 @@ export async function probe(hostId: string, depth = 0): Promise<ProbeResult> {
   r.route = active?.id
   r.routes = statuses
 
-  if (h.moonlight.enabled) {
-    const target = streamAddressFor(h, active)
-    r.sunshine = target ? await tcpProbe(target, 47989, PROBE_TIMEOUT) : null
-  }
+  const tsRoute = statuses.find((s) => s.kind === 'tailscale')
+  const [sunshineLat, tsOverview] = await Promise.all([
+    h.moonlight.enabled
+      ? (() => {
+          const target = streamAddressFor(h, active)
+          return target ? sunshineProbe(target, 47989, PROBE_TIMEOUT) : Promise.resolve(null)
+        })()
+      : Promise.resolve(null),
+    tsRoute ? getTailscaleOverviewFor(tsRoute.address).catch(() => undefined) : Promise.resolve(undefined)
+  ])
+  r.sunshine = sunshineLat
+  if (tsOverview) r.tailscale = tsOverview
   // 主地址不通、但别的线路能连上：读一下服务器现在的地址（IP 变了的话就地更新，不用扫描网段）
   if (active && active.id !== 'lan' && active.kind !== 'jump' && lanBroken(hostId)) scheduleLearn(hostId, true)
   return r

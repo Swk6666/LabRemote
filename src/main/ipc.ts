@@ -20,6 +20,7 @@ import * as integ from './integrations'
 import * as tmux from './tmux'
 import * as discovery from './discovery'
 import * as device from './device'
+import * as netHelper from './network-helper'
 import * as overlay from './overlay'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -298,6 +299,22 @@ export function registerIpc(): void {
     const inv = await sync.createInvite()
     clipboard.writeText(inv.code)
     return inv
+  })
+  handle('device:startTailscale', async () => {
+    const r = await netHelper.startTailscale()
+    if (r.authUrl) await shell.openExternal(r.authUrl)
+    if (r.status.state === 'running') void device.refresh().catch(() => {})
+    return r.message
+  })
+  handle('device:configureTailscaleProxy', async () => {
+    const r = await netHelper.configureTailscaleProxy()
+    if (r.status.state === 'running') void device.refresh().catch(() => {})
+    return r.message
+  })
+  handle('device:tailscaleDownload', () => shell.openExternal(netHelper.tailscaleDownloadUrl()))
+  handle('device:fixClashVergeTun', async () => {
+    const r = await netHelper.fixClashVergeTun()
+    return r.message
   })
 
   // ---- 系统集成 ----

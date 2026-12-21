@@ -2162,6 +2162,10 @@ input[type='radio'] {
   background: var(--accent);
   color: #fff;
 }
+.route-tag.ok {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green-text);
+}
 .route-state {
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
@@ -2193,6 +2197,9 @@ input[type='radio'] {
 }
 .route-hint.warn {
   color: var(--orange-text);
+}
+.route-hint-action {
+  align-items: center;
 }
 .route-hint code {
   font-family: var(--mono);

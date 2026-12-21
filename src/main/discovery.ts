@@ -9,13 +9,13 @@ import { Notification } from 'electron'
 import type { DiscoveryState, HostConfig, ProbeResult } from '../shared/types'
 import { store } from './store'
 import { dropShared, fingerprintOf, sshEvents } from './ssh'
-import { tcpProbe } from './tcp'
+import { sshProbe } from './tcp'
 
 export const discoveryEvents = new EventEmitter()
 
 /** 一次最多查找的地址数（相当于 /20） */
 const MAX_ADDRESSES = 4096
-const TCP_TIMEOUT = 800
+const TCP_TIMEOUT = 1200
 const TCP_CONCURRENCY = 48
 const KEYSCAN_TIMEOUT = 6000
 const KEYSCAN_CONCURRENCY = 6
@@ -250,7 +250,7 @@ async function run(live: HostConfig, list: number[], rangeText: string, opts: Di
   const worker = async (): Promise<void> => {
     while (!job.cancelled && !found && idx < list.length) {
       const ip = intToIp(list[idx++])
-      const open = (await tcpProbe(ip, port, TCP_TIMEOUT)) !== null
+      const open = (await sshProbe(ip, port, TCP_TIMEOUT)) !== null
       state.scanned++
       if (open) {
         state.sshHosts++
