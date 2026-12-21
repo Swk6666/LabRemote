@@ -1,0 +1,400 @@
+// 真正的一键全自动配置本机：
+// 把「Clash Verge TUN 共存 → 下载 EasyTier 与 Sunshine → 单次管理员密码弹窗（一次性装好 SSH/tmux + Sunshine + EasyTier 自启）
+// → 授权公钥 → sunshine --creds 写账号并启用自启 → 注册本机进我的设备 → EasyTier 加密直连同步给其他电脑」合并为一个动作。
+import { execFile } from 'node:child_process'
+import { promises as fs, existsSync } from 'node:fs'
+import { tmpdir, userInfo } from 'node:os'
+import { join } from 'node:path'
+import type { LocalDevice, LocalEasyTierStatus } from '../shared/types'
+import { store } from './store'
+import { tcpProbe } from './tcp'
+import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunStatus } from './network-helper'
+import {
+  authorizeKey,
+  canAutoInstallSunshine,
+  dirNeedsOwnershipFix,
+  downloadSunshinePackage,
+  enableSsh,
+  ensureSunshineRunningIfInstalled,
+  findSunshineConfigDir,
+  generateSunshinePassword,
+  hasGraphicalDesktop,
+  info as deviceInfo,
+  localOs,
+  ownHost,
+  refresh as refreshDevice,
+  runElevatedPowerShell,
+  setupSunshineCreds,
+  share,
+  sshPort,
+  sunshineHasLocalCreds,
+  sunshineInstalled,
+  verifySunshine,
+  windowsSshAndKeySnippet,
+  windowsSunshineCredsSnippet
+} from './device'
+import {
+  emitSetupProgress,
+  installAndStartService,
+  isLocalEasyTierGroupMatched,
+  prepareEasyTier,
+  windowsEasyTierServiceSnippet,
+  writeLinuxEasyTierUnit
+} from './mesh-setup'
+import { ensureMeshSyncServer } from './mesh-sync'
+import { syncAll as peerSyncAll } from './peersync'
+
+export interface OneClickSetupOptions {
+  /** 'host'：被控电脑（跨网直连 + 开启 SSH + 安装/初始化 Sunshine + 加入我的设备）；'client'：仅控制端（Clash TUN + EasyTier 跨网直连） */
+  mode?: 'host' | 'client'
+  /** 可选：设备在列表里的显示名称 */
+  name?: string
+  /** 是否覆盖旧的独立 EasyTier 配置（默认 true） */
+  forceReconfigure?: boolean
+  /** 被控端是否自动安装/初始化 Sunshine（默认：检测到图形桌面且支持时为 true） */
+  installSunshine?: boolean
+  sunshineUser?: string
+  sunshinePassword?: string
+  peers?: string[]
+}
+
+export interface OneClickSetupResult {
+  device: LocalDevice
+  status: LocalEasyTierStatus
+  clashFixed: boolean
+  macNeedsManualSsh?: boolean
+  message: string
+}
+
+const shQ = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`
+const psQ = (s: string): string => `'${s.replace(/'/g, "''")}'`
+
+function runCmd(cmd: string, args: string[], timeoutMs = 600_000): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
+      const raw: unknown = err ? (err as { code?: unknown }).code : 0
+      resolve({ code: typeof raw === 'number' ? raw : err ? 1 : 0, out: `${stdout}\n${stderr}` })
+    })
+  })
+}
+
+let runningAll: Promise<OneClickSetupResult> | null = null
+
+/** 一键全自动配置本机（并发调用时复用同一任务，避免重复弹窗） */
+export function setupThisDevice(opts: OneClickSetupOptions = {}): Promise<OneClickSetupResult> {
+  if (!runningAll) {
+    runningAll = doSetupAll(opts).finally(() => {
+      runningAll = null
+    })
+  }
+  return runningAll
+}
+
+async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResult> {
+  let sunPkg: { pkgPath: string; ext: '.deb' | '.msi' | '.exe'; assetName: string } | null = null
+  try {
+    const os = localOs()
+    const mode = opts.mode ?? (os === 'macos' ? 'client' : 'host')
+    const wantHost = mode === 'host'
+    const port = sshPort()
+    store.ensureGroupKey()
+
+    let clashFixed = false
+    let sunshineInstalledNow = false
+    let sunshineConfigured = false
+    let sunshineNote = ''
+    let macNeedsManualSsh = false
+
+    // 1. Clash Verge TUN 共存（无需密码）
+    const tun = await getProxyTunStatus().catch(() => null)
+    if (tun?.detected && tun.canAutoFix && !tun.compatible) {
+      emitSetupProgress({ phase: 'clash', message: '正在安全配置 Clash Verge TUN 共存（保留原有置顶规则）…' })
+      await fixClashVergeTun()
+      clashFixed = true
+    }
+
+    // 2. 提前完成全部下载与配置生成（无需密码）
+    const etPrep = await prepareEasyTier({ peers: opts.peers, forceReconfigure: opts.forceReconfigure })
+
+    const sshUpBefore = wantHost ? (await tcpProbe('127.0.0.1', port, 1200)) !== null : true
+    const hasTmux = os !== 'linux' || existsSync('/usr/bin/tmux') || existsSync('/usr/local/bin/tmux')
+    const sunAlready = wantHost ? await sunshineInstalled() : false
+    const wantSunInstall = wantHost && !sunAlready && opts.installSunshine !== false && canAutoInstallSunshine() && hasGraphicalDesktop()
+
+    if (wantSunInstall) {
+      try {
+        sunPkg = await downloadSunshinePackage((p) =>
+          emitSetupProgress({ phase: 'sunshine', received: p.received, total: p.total, message: p.message })
+        )
+      } catch (e) {
+        sunshineNote = `；Sunshine 下载未完成（${e instanceof Error ? e.message : String(e)}），稍后可在下方单独点「一键安装并初始化」`
+      }
+    }
+
+    // 3. 合并所有需要管理员权限的步骤为【单次系统授权弹窗】
+    const own = ownHost()
+    let winSunCredsToVerify: { username: string; password: string } | null = null
+    let winAdminKeyId: string | undefined
+
+    if (os === 'linux') {
+      const sunCfgDir = sunAlready ? await findSunshineConfigDir() : null
+      const needSunChown = !!(wantHost && sunCfgDir && dirNeedsOwnershipFix(sunCfgDir))
+      const needSsh = wantHost && !sshUpBefore
+      const needTmux = wantHost && !hasTmux
+      const needApt = needSsh || needTmux || !!sunPkg
+      const needRoot = etPrep.needServiceStart || needApt || needSunChown
+
+      if (needRoot) {
+        const actions: string[] = []
+        if (etPrep.needServiceStart) actions.push('启动 EasyTier 自启服务')
+        if (needSsh) actions.push('安装并开启 SSH')
+        if (sunPkg) actions.push('安装 Sunshine')
+        if (needSunChown) actions.push('修复 Sunshine 权限')
+        emitSetupProgress({
+          phase: 'service',
+          message: `正在一次性完成系统配置（${actions.join(' + ')}），请在弹窗中输入一次系统密码…`
+        })
+
+        const unitLocal = etPrep.needServiceStart ? await writeLinuxEasyTierUnit(etPrep.core, etPrep.cfgPath) : ''
+        const sunErrFlag = join(tmpdir(), `labremote-sun-err-${process.pid}`)
+        const scriptPath = join(tmpdir(), `labremote-setup-${process.pid}.sh`)
+        const targetUser = userInfo().username
+
+        const lines: string[] = ['#!/usr/bin/env bash', 'set -e', `rm -f ${shQ(sunErrFlag)}`]
+        if (needApt) {
+          lines.push('export DEBIAN_FRONTEND=noninteractive')
+          lines.push('apt-get update -qq || true')
+        }
+        if (needSsh || needTmux) {
+          const pkgs = [needSsh ? 'openssh-server' : '', needTmux ? 'tmux' : ''].filter(Boolean).join(' ')
+          lines.push(`apt-get install -y -qq ${pkgs}`)
+          if (needSsh) {
+            lines.push('systemctl enable --now ssh 2>/dev/null || systemctl enable --now sshd 2>/dev/null || true')
+          }
+        }
+        if (sunPkg) {
+          // Sunshine 单独容错：即使某个桌面依赖缺失，也不影响 EasyTier 和 SSH 正常生效
+          lines.push(
+            `if ! (apt-get install -y ${shQ(sunPkg.pkgPath)} || (dpkg -i ${shQ(sunPkg.pkgPath)} && apt-get install -f -y)); then`,
+            `  echo "failed" > ${shQ(sunErrFlag)}`,
+            'fi'
+          )
+        }
+        if (needSunChown && sunCfgDir) {
+          lines.push(`chown -R ${shQ(`${targetUser}:${targetUser}`)} ${shQ(sunCfgDir)}`)
+        }
+        if (etPrep.needServiceStart && unitLocal) {
+          lines.push(
+            `cp ${shQ(unitLocal)} /etc/systemd/system/easytier.service`,
+            'chmod 644 /etc/systemd/system/easytier.service',
+            'systemctl daemon-reload',
+            'systemctl enable easytier',
+            'systemctl restart easytier'
+          )
+        }
+        // UFW 开启时自动放行 EasyTier 虚拟网段内部的加密同步端口（和被控 SSH / Sunshine 串流端口）
+        lines.push(
+          'if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then',
+          '  ufw allow from 10.126.126.0/24 to any port 47995 proto tcp >/dev/null 2>&1 || true',
+          ...(wantHost
+            ? [
+                '  ufw allow from 10.126.126.0/24 to any port 22 proto tcp >/dev/null 2>&1 || true',
+                '  ufw allow from 10.126.126.0/24 to any port 47984:48010 proto tcp >/dev/null 2>&1 || true',
+                '  ufw allow from 10.126.126.0/24 to any port 47998:48010 proto udp >/dev/null 2>&1 || true'
+              ]
+            : []),
+          'fi'
+        )
+
+        await fs.writeFile(scriptPath, lines.join('\n') + '\n', { mode: 0o700 })
+        try {
+          const r = await runCmd('pkexec', ['bash', scriptPath], 600_000)
+          if (r.code === 126 || r.code === 127) {
+            throw new Error('已取消系统管理员授权，或本机未安装 pkexec')
+          }
+          if (r.code !== 0) {
+            throw new Error(`系统配置执行失败：${r.out.trim().slice(-300)}`)
+          }
+          if (sunPkg) {
+            if (existsSync(sunErrFlag)) {
+              sunshineNote = '；Sunshine 安装包依赖未完全满足，稍后可在下方点「一键安装并初始化」查看详细报错'
+            } else {
+              sunshineInstalledNow = true
+            }
+          }
+        } finally {
+          await fs.unlink(scriptPath).catch(() => {})
+          await fs.unlink(sunErrFlag).catch(() => {})
+        }
+      }
+    } else if (os === 'windows') {
+      const blocks: string[] = []
+      const actions: string[] = []
+      if (etPrep.needServiceStart) {
+        blocks.push(windowsEasyTierServiceSnippet(etPrep.core, etPrep.cfgPath))
+        actions.push('启动 EasyTier 自启服务')
+      }
+      if (wantHost && !sshUpBefore) {
+        const sshPart = await windowsSshAndKeySnippet()
+        blocks.push(sshPart.snippet)
+        winAdminKeyId = sshPart.adminKeyId
+        actions.push('安装并开启 OpenSSH')
+      }
+      if (sunPkg) {
+        if (sunPkg.ext === '.msi') {
+          blocks.push(
+            `  $sp = Start-Process msiexec.exe -ArgumentList '/i', ${psQ(sunPkg.pkgPath)}, '/qn', '/norestart' -Wait -PassThru\n  if ($sp.ExitCode -ne 0 -and $sp.ExitCode -ne 3010) { throw "Sunshine msiexec exited with $($sp.ExitCode)" }`
+          )
+        } else {
+          blocks.push(
+            `  $sp = Start-Process -FilePath ${psQ(sunPkg.pkgPath)} -ArgumentList '/S' -Wait -PassThru\n  if ($sp.ExitCode -ne 0) { throw "Sunshine installer exited with $($sp.ExitCode)" }`
+          )
+        }
+        actions.push('安装 Sunshine')
+      }
+      if (wantHost && (sunAlready || sunPkg)) {
+        const hasExplicit = !!(opts.sunshineUser?.trim() && opts.sunshinePassword)
+        const hasSaved = !!(own?.sunshine.username && own.sunshine.password) || !!store.getLocalSunshineCreds()
+        const needInitSun = hasExplicit || (!hasSaved && (!sunAlready || !(await sunshineHasLocalCreds().catch(() => true))))
+        if (needInitSun) {
+          const u = opts.sunshineUser?.trim() || 'labremote'
+          const pw = opts.sunshinePassword || generateSunshinePassword(16)
+          blocks.push(windowsSunshineCredsSnippet(u, pw))
+          winSunCredsToVerify = { username: u, password: pw }
+          actions.push('初始化 Sunshine 账号')
+        }
+      }
+      if (blocks.length) {
+        emitSetupProgress({
+          phase: 'service',
+          message: `正在一次性完成系统配置（${actions.join(' + ')}），请在 UAC 弹窗里点一次「是」…`
+        })
+        await runElevatedPowerShell(blocks.join('\n'))
+        if (winAdminKeyId) store.updateSettings({ deviceKeyAuthorized: winAdminKeyId })
+        if (sunPkg) sunshineInstalledNow = true
+      }
+    } else {
+      // macOS
+      if (etPrep.needServiceStart) {
+        emitSetupProgress({
+          phase: 'service',
+          message: '正在启动 EasyTier 开机自启服务（请在弹窗里确认一次管理员密码）…'
+        })
+        await installAndStartService(etPrep.core, etPrep.cfgPath)
+      }
+      if (wantHost && !sshUpBefore) {
+        await enableSsh().catch(() => {})
+        macNeedsManualSsh = true
+      }
+    }
+
+    // 4. 等待 EasyTier 虚拟网卡上线并立刻开启 EasyTier 内网加密同步监听
+    emitSetupProgress({ phase: 'sync', message: '等待跨网虚拟网卡上线…' })
+    clearEasyTierCache()
+    let status: LocalEasyTierStatus = { installed: true, running: false }
+    for (let i = 0; i < 20; i++) {
+      status = await getEasyTierStatus(true)
+      if (status.running && status.ip) break
+      await new Promise((r) => setTimeout(r, 500))
+    }
+    status.groupMatched = isLocalEasyTierGroupMatched()
+    await ensureMeshSyncServer().catch(() => null)
+
+    // 5. 配置 Sunshine 账号并启用自启（Linux / macOS 均无需 root）
+    let finalSunUser = opts.sunshineUser?.trim()
+    let finalSunPass = opts.sunshinePassword
+    if (wantHost) {
+      if (os === 'windows' && winSunCredsToVerify) {
+        emitSetupProgress({ phase: 'sunshine', message: '正在验证 Sunshine 账号与服务状态…' })
+        for (let i = 0; i < 24; i++) {
+          if (await verifySunshine(winSunCredsToVerify.username, winSunCredsToVerify.password).catch(() => false)) {
+            sunshineConfigured = true
+            store.setLocalSunshineCreds(winSunCredsToVerify)
+            finalSunUser = winSunCredsToVerify.username
+            finalSunPass = winSunCredsToVerify.password
+            break
+          }
+          await new Promise((r) => setTimeout(r, 500))
+        }
+      } else if (await sunshineInstalled()) {
+        if (finalSunUser && finalSunPass) {
+          emitSetupProgress({ phase: 'sunshine', message: '正在写入 Sunshine 网页账号并启动服务…' })
+          await setupSunshineCreds({ username: finalSunUser, password: finalSunPass })
+          sunshineConfigured = true
+        } else if (!(own?.sunshine.username && own.sunshine.password) && !store.getLocalSunshineCreds()) {
+          const hasCreds = await sunshineHasLocalCreds().catch(() => true)
+          if (!hasCreds) {
+            emitSetupProgress({ phase: 'sunshine', message: '正在自动初始化 Sunshine 账号并启用自启服务…' })
+            const res = await setupSunshineCreds().catch((e) => {
+              sunshineNote = `；Sunshine 初始化未完成（${e instanceof Error ? e.message : String(e)}），稍后可在下方点「一键初始化账号」重试`
+              return null
+            })
+            if (res) {
+              sunshineConfigured = true
+              finalSunUser = res.username
+              finalSunPass = res.password
+            }
+          } else {
+            await ensureSunshineRunningIfInstalled().catch(() => false)
+          }
+        } else {
+          await ensureSunshineRunningIfInstalled().catch(() => false)
+        }
+      }
+    }
+
+    // 6. 被控模式：等待 SSH 就绪 → 自动授权密钥 → 加入「我的设备」
+    let sharedNow = false
+    if (wantHost && !macNeedsManualSsh) {
+      emitSetupProgress({ phase: 'sync', message: '正在授权密钥并把本机加入「我的设备」…' })
+      let sshReady = false
+      for (let i = 0; i < 20; i++) {
+        if ((await tcpProbe('127.0.0.1', port, 1000)) !== null) {
+          sshReady = true
+          break
+        }
+        await new Promise((r) => setTimeout(r, 500))
+      }
+      if (!sshReady) throw new Error('SSH 服务还没有启动起来，请稍等几秒再点一次')
+      await authorizeKey()
+      await share({
+        name: opts.name,
+        sunshineUser: finalSunUser,
+        sunshinePassword: finalSunPass
+      })
+      sharedNow = true
+    } else {
+      await refreshDevice().catch(() => {})
+    }
+
+    // 7. 等待 EasyTier 发现其他节点（最多等 5 秒），立即双向同步给 Mac 等其他设备
+    emitSetupProgress({ phase: 'sync', message: '正在通过跨网直连同步设备列表…' })
+    for (let i = 0; i < 6; i++) {
+      const et = await getEasyTierStatus(true).catch(() => null)
+      if (et?.peers?.some((p) => p.ipv4 && p.ipv4 !== et.ip)) break
+      await new Promise((r) => setTimeout(r, 800))
+    }
+    await ensureMeshSyncServer().catch(() => null)
+    const syncMsg = await peerSyncAll().catch(() => '')
+
+    const device = await deviceInfo()
+    const parts: string[] = []
+    if (clashFixed) parts.push('已配置 Clash TUN 共存')
+    if (status.running && status.ip) parts.push(`跨网直连已就绪（${status.ip}）`)
+    if (sunshineInstalledNow) parts.push('已自动安装并初始化 Sunshine')
+    else if (sunshineConfigured) parts.push('已自动初始化 Sunshine')
+    if (sharedNow) parts.push('已开启 SSH 被控并加入我的设备')
+    if (macNeedsManualSsh) parts.push('请在刚打开的系统设置里开启「远程登录」后再点一次完成被控')
+    else if (syncMsg && /同步|发到|最新/.test(syncMsg)) parts.push(syncMsg)
+
+    const message = (parts.join('，') || '本机配置完成') + sunshineNote
+    emitSetupProgress({ phase: 'done', message })
+    return { device, status, clashFixed, macNeedsManualSsh, message }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    emitSetupProgress({ phase: 'error', message: msg })
+    throw e
+  } finally {
+    if (sunPkg) await fs.unlink(sunPkg.pkgPath).catch(() => {})
+  }
+}

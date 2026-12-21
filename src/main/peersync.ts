@@ -15,6 +15,7 @@ import { store, normalizeConfig, type FullConfig } from './store'
 import { getShared, sshEvents } from './ssh'
 import { tcpProbe } from './tcp'
 import { candidates } from './routes'
+import { ensureMeshSyncServer, setMeshSyncHandlers, syncMeshPeers } from './mesh-sync'
 
 export const MAILBOX_DIR = '.labremote'
 export const MAILBOX_FILE = 'sync.lrs'
@@ -275,6 +276,13 @@ async function doSyncAll(): Promise<string> {
   let pushed = 0
   let foreign = 0
   let lastErr = ''
+
+  // 先尝试 EasyTier 内网直连加密同步（即使 Mac 等控制端未开 SSH，也能直接和新电脑互通配置）
+  const meshRes = await syncMeshPeers().catch(() => ({ reached: 0, pulled: 0, pushed: 0 }))
+  reached += meshRes.reached
+  pulled += meshRes.pulled
+  pushed += meshRes.pushed
+
   const list = peers()
   // 一台一台来：前面拉到的更新，后面的电脑就能直接收到
   for (const h of list) {
@@ -290,19 +298,20 @@ async function doSyncAll(): Promise<string> {
       console.warn('电脑之间同步失败', lastErr)
     }
   }
-  const message = !list.length
-    ? '我的设备里还没有其他可以控制的电脑'
-    : !reached
-      ? lastErr
-        ? `同步失败 ${lastErr}`
-        : '现在连不上我的其他电脑，连上后会自动同步'
-      : pulled
-        ? '已同步其他电脑的更新'
-        : pushed
-          ? `已把配置更新发到 ${pushed} 台电脑`
-          : foreign
-            ? `有 ${foreign} 台电脑的同步信箱属于别的设备组（它可能重新加入过），没有和它同步`
-            : `已是最新（${reached} 台电脑）`
+  const message =
+    !list.length && !reached
+      ? '我的设备里还没有其他可同步的电脑'
+      : !reached
+        ? lastErr
+          ? `同步失败 ${lastErr}`
+          : '现在连不上我的其他电脑，连上后会自动同步'
+        : pulled
+          ? '已同步其他电脑的更新'
+          : pushed
+            ? `已把配置更新发到 ${pushed} 台电脑`
+            : foreign
+              ? `有 ${foreign} 台电脑的同步信箱属于别的设备组（它可能重新加入过），没有和它同步`
+              : `已是最新（${reached} 台电脑）`
   report(message, false)
   return message
 }
@@ -318,8 +327,15 @@ function schedule(ms: number): void {
 }
 
 export function initPeerSync(): void {
+  setMeshSyncHandlers({
+    onPulled: (dev) => report(`已通过 EasyTier 收到「${dev}」的配置更新`)
+  })
+  void ensureMeshSyncServer().catch(() => {})
   // 本机改了配置：尽快写进本机信箱、发给其他电脑；拉到别人的更新后，也转给还没拿到的电脑
-  store.on('config-changed', (reason: string) => schedule(reason === 'sync-pull' ? 3000 : 1500))
+  store.on('config-changed', (reason: string) => {
+    void ensureMeshSyncServer().catch(() => {})
+    schedule(reason === 'sync-pull' ? 3000 : 1500)
+  })
   // 别的功能（终端、文件、检测）刚连上我的某台电脑：顺便核对一下它的信箱
   sshEvents.on('connected', (hostId: string, _t: unknown, client?: Client) => {
     if (!client) return
@@ -331,5 +347,8 @@ export function initPeerSync(): void {
   setTimeout(() => schedule(0), 4000)
   setInterval(() => schedule(0), PEER_INTERVAL_MS)
   setInterval(() => void syncLocal().catch(() => {}), LOCAL_INTERVAL_MS)
-  powerMonitor.on('resume', () => schedule(8000))
+  powerMonitor.on('resume', () => {
+    void ensureMeshSyncServer().catch(() => {})
+    schedule(8000)
+  })
 }

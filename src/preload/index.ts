@@ -134,6 +134,8 @@ const api: Api = {
     tailscaleDownload: call('device:tailscaleDownload'),
     fixClashVergeTun: call('device:fixClashVergeTun'),
     setupMesh: call('device:setupMesh'),
+    setupAll: call('device:setupAll'),
+    setupProgress: call('device:setupProgress'),
     setMeshPeers: call('device:setMeshPeers'),
     onMeshProgress: on('device:meshProgress')
   },

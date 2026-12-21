@@ -56,13 +56,13 @@ export function Welcome() {
             </button>
             {mode === 'join' ? (
               <JoinPanel
-                onDone={async (r) => {
-                  // 加入后左边就有电脑了，这一页会换成那台电脑；Mac 一般只用来控制别人，不用再问
-                  if (isMac || r.upToDate) return
+                onDone={async (r, autoSetupStarted) => {
+                  // 已启动自动一键配置或本机是 Mac 时，不再弹出二次询问
+                  if (autoSetupStarted || isMac || r.upToDate) return
                   if (
-                    await confirm('左侧列表里就是你的其他电脑。要让它们也能控制这台电脑吗？以后也可以在左下角「本机」里开启。', {
+                    await confirm('左侧列表里就是你的其他电脑。要让它们也能控制这台电脑吗？以后也可以在左下角「本机」里一键配置。', {
                       title: '已加入我的设备',
-                      okText: '去开启'
+                      okText: '去配置'
                     })
                   )
                     openSettings('device')

@@ -54,7 +54,7 @@ export function ownHost(): HostConfig | undefined {
 }
 
 /** 本机 SSH 服务的端口（测试时可以用环境变量改） */
-function sshPort(): number {
+export function sshPort(): number {
   return Number(process.env.LABREMOTE_DEVICE_SSH_PORT) || 22
 }
 
@@ -267,7 +267,7 @@ async function fileHasKey(path: string, publicKey: string): Promise<boolean> {
 }
 
 /** Windows：用管理员身份跑一段 PowerShell（会弹出 UAC 确认）。脚本自己把结果写进文件 */
-async function runElevatedPowerShell(script: string): Promise<void> {
+export async function runElevatedPowerShell(script: string): Promise<void> {
   const dir = await fs.mkdtemp(join(tmpdir(), 'labremote-'))
   const ps1 = join(dir, 'setup.ps1')
   const result = join(dir, 'result.txt')
@@ -307,6 +307,38 @@ function windowsAdminKeyScript(publicKey: string): string {
     Add-Content -LiteralPath $f -Value ${psq(publicKey.trim())} -Encoding ascii
   }
   icacls.exe $f /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-Null
+`
+}
+
+/** Windows：生成开启 OpenSSH Server + 管理员公钥授权的 PowerShell 片段（供单次 UAC 合并执行） */
+export async function windowsSshAndKeySnippet(): Promise<{ snippet: string; adminKeyId?: string }> {
+  const key = deviceKey(true)
+  const admin = await isWindowsAdmin()
+  const snippet = `  $cap = Get-WindowsCapability -Online | Where-Object { $_.Name -like 'OpenSSH.Server*' } | Select-Object -First 1
+  if ($cap -and $cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
+  Set-Service -Name sshd -StartupType Automatic
+  Start-Service sshd
+  if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+  }
+  New-Item -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Force | Out-Null
+  New-ItemProperty -Path 'HKLM:\\SOFTWARE\\OpenSSH' -Name DefaultShell -Value "$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -PropertyType String -Force | Out-Null
+${admin && key ? windowsAdminKeyScript(key.publicKey) : ''}`
+  return { snippet, adminKeyId: admin && key ? key.id : undefined }
+}
+
+/** Windows：生成写入 Sunshine 账号并重启服务的 PowerShell 片段（供单次 UAC 合并执行） */
+export function windowsSunshineCredsSnippet(username: string, password: string): string {
+  return `  $sunExe = @((Join-Path $env:ProgramFiles 'Sunshine\\sunshine.exe'), (Join-Path ${psq(process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)')} 'Sunshine\\sunshine.exe')) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($sunExe) {
+    try { Stop-Service -Name SunshineService -Force -ErrorAction SilentlyContinue } catch {}
+    Get-Process -Name sunshine -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+    & $sunExe --creds ${psq(username)} ${psq(password)}
+    if ($LASTEXITCODE -ne 0) { throw "sunshine --creds exited with $LASTEXITCODE" }
+    $svc = Get-Service -Name SunshineService -ErrorAction SilentlyContinue
+    if ($svc) { Start-Service -Name SunshineService } else { Start-Process -FilePath $sunExe -WindowStyle Hidden }
+  }
 `
 }
 
@@ -413,6 +445,10 @@ async function findSunshineCmd(): Promise<{ bin: string; prefix: string[]; confi
 
 export function sunshineInstalled(): Promise<boolean> {
   return findSunshineCmd().then((c) => !!c)
+}
+
+export function findSunshineConfigDir(): Promise<string | null> {
+  return findSunshineCmd().then((c) => c?.configDir ?? null)
 }
 
 /** 检查本机 Sunshine 是否已经初始化过网页账号（读取 sunshine_state.json 的 username/password 字段） */
@@ -848,6 +884,34 @@ async function downloadSunshineAsset(
   }
   if (total && received < total) throw new Error('Sunshine 安装包下载不完整，网络可能中断')
   emit({ phase: 'download', received, total: total || received, message: 'Sunshine 下载完成，正在安装…' })
+}
+
+/** 仅下载匹配本机的 Sunshine 安装包到临时目录（不触发提权，供一键配置提前下载并合并到单次授权里） */
+export async function downloadSunshinePackage(
+  emit: (p: SunshineInstallProgress) => void
+): Promise<{ pkgPath: string; ext: '.deb' | '.msi' | '.exe'; assetName: string }> {
+  if (!canAutoInstallSunshine()) {
+    throw new Error('当前系统暂不支持自动安装 Sunshine，请点「下载 Sunshine」手动安装后再点「一键初始化账号」')
+  }
+  emit({ phase: 'download', message: '正在获取 Sunshine 最新版本…' })
+  const assets = await fetchSunshineAssets()
+  const asset = pickSunshineAsset(assets)
+  if (!asset) throw new Error('没有找到匹配当前系统的 Sunshine 安装包，请手动下载安装')
+
+  const ext: '.deb' | '.msi' | '.exe' = asset.name.toLowerCase().endsWith('.deb')
+    ? '.deb'
+    : asset.name.toLowerCase().endsWith('.msi')
+      ? '.msi'
+      : '.exe'
+  const pkgPath = join(tmpdir(), `labremote-sunshine-${Date.now()}${ext}`)
+  try {
+    await downloadSunshineAsset(asset, pkgPath, emit)
+    if (localOs() === 'linux') await fs.chmod(pkgPath, 0o644).catch(() => {})
+    return { pkgPath, ext, assetName: asset.name }
+  } catch (e) {
+    await fs.unlink(pkgPath).catch(() => {})
+    throw e
+  }
 }
 
 let runningSunshineInstall: Promise<{ username: string; password: string; installed: boolean; message: string }> | null = null

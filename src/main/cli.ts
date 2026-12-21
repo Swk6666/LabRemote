@@ -132,7 +132,9 @@ function help(): void {
   doctor                       检查本机 SSH / Sunshine / Tailscale / EasyTier / 代理 TUN 状态
   tailscale up | proxy         启动本机 Tailscale / 为 Linux tailscaled 配置代理
   tun fix                      一键配置 Clash Verge TUN 共存（自动备份，保留原有置顶规则）
-  mesh setup [--no-sunshine]   一键傻瓜式配置跨网直连（Clash TUN 共存 + EasyTier + 桌面端自动装/配 Sunshine）
+  setup [--host|--client] [--no-sunshine] [--name 名称]
+                               真正的一键全自动配置本机（Clash TUN + EasyTier + 单次授权装 SSH/tmux/Sunshine + 直连同步）
+  mesh setup [--no-sunshine]   仅配置跨网直连（Clash TUN 共存 + EasyTier + 桌面端自动装/配 Sunshine）
   sunshine install [用户 密码]  自动下载安装 Sunshine（Ubuntu/Debian & Windows）并初始化账号启动
   sunshine setup [用户 密码]    一键写入/初始化本机 Sunshine 网页账号并重启（绕开网页欢迎页）
   sync                         立即同步配置
@@ -160,7 +162,7 @@ function parseArgs(argv: string[]): ParsedArgs {
         flags[a.slice(2, eq)] = a.slice(eq + 1)
       } else {
         const k = a.slice(2)
-        if (['json', 'launch', 'help', 'no-sunshine'].includes(k)) {
+        if (['json', 'launch', 'help', 'no-sunshine', 'host', 'client'].includes(k)) {
           flags[k] = true
         } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
           flags[k] = argv[++i]
@@ -429,6 +431,30 @@ async function main(): Promise<void> {
       return
     }
     throw new Error('用法：labremote tun fix')
+  }
+
+  if (cmd === 'setup') {
+    const mode = flags['client'] ? 'client' : flags['host'] ? 'host' : undefined
+    const noSunshine = !!flags['no-sunshine']
+    const name = typeof flags['name'] === 'string' ? flags['name'] : undefined
+    if (!asJson) {
+      console.error(
+        c.dim(
+          mode === 'client'
+            ? '正在一键配置本机（控制端：Clash TUN 共存 + EasyTier 加密组网 + 直连同步）...'
+            : '正在一键全自动配置本机（Clash TUN 共存 + EasyTier + 单次授权装 SSH/tmux/Sunshine + 自动同步）...'
+        )
+      )
+    }
+    const r = await rpc<{ message: string; device: unknown; status: unknown }>(
+      ctl,
+      'device.setupAll',
+      { mode, name, installSunshine: !noSunshine },
+      600_000
+    )
+    if (asJson) console.log(JSON.stringify(r, null, 2))
+    else console.log(c.green(r.message))
+    return
   }
 
   if (cmd === 'mesh') {

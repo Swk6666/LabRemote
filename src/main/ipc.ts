@@ -22,6 +22,7 @@ import * as discovery from './discovery'
 import * as device from './device'
 import * as netHelper from './network-helper'
 import * as mesh from './mesh-setup'
+import * as setupAll from './setup-all'
 import * as overlay from './overlay'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -329,6 +330,8 @@ export function registerIpc(): void {
     const r = await mesh.setupOneClickMesh(opts ?? {})
     return r.message
   })
+  handle('device:setupAll', (_e, opts?: setupAll.OneClickSetupOptions) => setupAll.setupThisDevice(opts ?? {}))
+  handle('device:setupProgress', () => mesh.getSetupProgress())
   handle('device:setMeshPeers', (_e, peers: string[]) => store.setMeshPeers(Array.isArray(peers) ? peers : []))
 
   // ---- 系统集成 ----

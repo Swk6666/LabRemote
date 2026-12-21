@@ -16,6 +16,7 @@ import * as moon from './moonlight'
 import * as device from './device'
 import * as netHelper from './network-helper'
 import * as mesh from './mesh-setup'
+import * as setupAll from './setup-all'
 import * as peersync from './peersync'
 import * as sync from './sync'
 import * as integ from './integrations'
@@ -111,6 +112,17 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
 
     case 'device.fixClashVergeTun':
       return netHelper.fixClashVergeTun()
+
+    case 'device.setupAll':
+      return setupAll.setupThisDevice({
+        mode: params.mode === 'client' || params.mode === 'host' ? params.mode : undefined,
+        name: typeof params.name === 'string' ? params.name : undefined,
+        forceReconfigure: params.forceReconfigure !== false,
+        installSunshine: params.installSunshine !== false,
+        sunshineUser: typeof params.sunshineUser === 'string' ? params.sunshineUser : undefined,
+        sunshinePassword: typeof params.sunshinePassword === 'string' ? params.sunshinePassword : undefined,
+        peers: Array.isArray(params.peers) ? params.peers.map(String) : undefined
+      })
 
     case 'mesh.setup':
       return mesh.setupOneClickMesh({

@@ -28,8 +28,20 @@ import {
   sunshineInstalled
 } from './device'
 import { syncAll as peerSyncAll } from './peersync'
+import { ensureMeshSyncServer } from './mesh-sync'
 
 export const meshEvents = new EventEmitter()
+
+let lastProgress: MeshSetupProgress | null = null
+
+export function getSetupProgress(): MeshSetupProgress | null {
+  return lastProgress
+}
+
+export function emitSetupProgress(p: MeshSetupProgress): void {
+  lastProgress = p
+  meshEvents.emit('progress', p)
+}
 
 const RELEASE_API = 'https://api.github.com/repos/EasyTier/EasyTier/releases/latest'
 const RELEASE_PAGE = 'https://github.com/EasyTier/EasyTier/releases/latest'
@@ -165,7 +177,7 @@ export function isLocalEasyTierGroupMatched(): boolean {
 }
 
 function progress(p: MeshSetupProgress): void {
-  meshEvents.emit('progress', p)
+  emitSetupProgress(p)
 }
 
 function run(cmd: string, args: string[], timeoutMs = 120_000): Promise<{ code: number; out: string }> {
@@ -178,35 +190,34 @@ function run(cmd: string, args: string[], timeoutMs = 120_000): Promise<{ code: 
 }
 
 async function latestAssets(): Promise<ReleaseAsset[]> {
+  // 优先通过 HTML 重定向 + expanded_assets 获取，绕开共享代理 IP 下的 GitHub API 60 次/小时限流
   try {
-    const res = await net.fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' } })
-    if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    const rel = (await res.json()) as { assets?: ReleaseAsset[] }
-    if (rel.assets?.length) return rel.assets
-    throw new Error('没有安装包')
-  } catch (e) {
-    try {
-      const page = await net.fetch(RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
-      const tag = decodeURIComponent(page.url.split('/tag/')[1] ?? '')
-      if (!tag) throw new Error('找不到最新版本')
+    const page = await net.fetch(RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
+    const tag = decodeURIComponent(page.url.split('/tag/')[1] ?? '')
+    if (tag) {
       const res = await net.fetch(`https://github.com/EasyTier/EasyTier/releases/expanded_assets/${encodeURIComponent(tag)}`, {
         headers: { 'User-Agent': 'LabRemote' }
       })
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const html = await res.text()
-      const seen = new Set<string>()
-      const out: ReleaseAsset[] = []
-      for (const m of html.matchAll(/href="(\/EasyTier\/EasyTier\/releases\/download\/[^"]+)"/g)) {
-        if (seen.has(m[1])) continue
-        seen.add(m[1])
-        out.push({ name: decodeURIComponent(m[1].split('/').pop() ?? ''), size: 0, browser_download_url: `https://github.com${m[1]}` })
+      if (res.ok) {
+        const html = await res.text()
+        const seen = new Set<string>()
+        const out: ReleaseAsset[] = []
+        for (const m of html.matchAll(/href="(\/EasyTier\/EasyTier\/releases\/download\/[^"]+)"/g)) {
+          if (seen.has(m[1])) continue
+          seen.add(m[1])
+          out.push({ name: decodeURIComponent(m[1].split('/').pop() ?? ''), size: 0, browser_download_url: `https://github.com${m[1]}` })
+        }
+        if (out.length) return out
       }
-      if (out.length) return out
-    } catch {
-      /* ignore fallback error */
     }
-    throw new Error(`获取 EasyTier 最新版本失败：${e instanceof Error ? e.message : String(e)}`)
+  } catch {
+    /* 失败时回退 GitHub API */
   }
+  const res = await net.fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' } })
+  if (!res.ok) throw new Error(`获取 EasyTier 最新版本失败（HTTP ${res.status}）`)
+  const rel = (await res.json()) as { assets?: ReleaseAsset[] }
+  if (rel.assets?.length) return rel.assets
+  throw new Error('EasyTier Release 里没有可用安装包')
 }
 
 async function downloadFile(asset: ReleaseAsset, dest: string): Promise<void> {
@@ -264,7 +275,7 @@ async function flattenExtractDir(srcDir: string, destDir: string): Promise<void>
   await walk(srcDir, 3)
 }
 
-async function ensureEasyTierInstalled(): Promise<string> {
+export async function ensureEasyTierInstalled(): Promise<string> {
   const core = easyTierCorePath()
   const cli = join(easyTierDir(), process.platform === 'win32' ? 'easytier-cli.exe' : 'easytier-cli')
   if (existsSync(core) && existsSync(cli)) return core
@@ -310,7 +321,97 @@ async function ensureEasyTierInstalled(): Promise<string> {
 const shQuote = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`
 const psQuote = (s: string): string => `'${s.replace(/'/g, "''")}'`
 
-async function installAndStartService(corePath: string, cfgPath: string): Promise<void> {
+export async function writeLinuxEasyTierUnit(corePath: string, cfgPath: string): Promise<string> {
+  const unitLocal = join(easyTierDir(), 'easytier.service')
+  const unit = `[Unit]
+Description=EasyTier Mesh VPN (managed by LabRemote)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${corePath} -c ${cfgPath}
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`
+  await fs.writeFile(unitLocal, unit, 'utf8')
+  return unitLocal
+}
+
+export function windowsEasyTierServiceSnippet(corePath: string, cfgPath: string): string {
+  return `  $taskName = 'LabRemote-EasyTier'
+  $core = ${psQuote(corePath)}
+  $cfg = ${psQuote(cfgPath)}
+  try { Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue } catch {}
+  Get-Process -Name 'easytier-core' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  if (-not (Get-NetFirewallRule -Name 'LabRemote-EasyTier-In' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -Name 'LabRemote-EasyTier-In' -DisplayName 'LabRemote EasyTier' -Enabled True -Direction Inbound -Action Allow -Program $core | Out-Null
+  }
+  if (-not (Get-NetFirewallRule -Name 'LabRemote-MeshSync-In' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -Name 'LabRemote-MeshSync-In' -DisplayName 'LabRemote Mesh Sync' -Enabled True -Direction Inbound -Protocol TCP -LocalPort 47995 -RemoteAddress '10.126.126.0/24' -Action Allow | Out-Null
+  }
+  $action = New-ScheduledTaskAction -Execute $core -Argument ('-c "' + $cfg + '"') -WorkingDirectory ${psQuote(dirname(corePath))}
+  $trigger = New-ScheduledTaskTrigger -AtStartup
+  $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+  Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+  Start-ScheduledTask -TaskName $taskName
+`
+}
+
+/** 准备 EasyTier 二进制与设备组 config.toml（不触发提权，供统一一键配置复用） */
+export async function prepareEasyTier(opts: {
+  peers?: string[]
+  forceReconfigure?: boolean
+} = {}): Promise<{ core: string; cfgPath: string; ipv4: string; needServiceStart: boolean }> {
+  const core = await ensureEasyTierInstalled()
+  progress({ phase: 'config', message: '正在生成设备组加密组网配置…' })
+  const groupKey = store.ensureGroupKey()
+  const { networkName, networkSecret } = deriveEasyTierCredentials(groupKey)
+
+  const peers = (opts.peers?.length ? opts.peers : store.getFull().meshPeers) ?? DEFAULT_EASYTIER_PEERS
+  if (opts.peers) store.setMeshPeers(opts.peers)
+
+  const curStatus = await getEasyTierStatus(true).catch(() => null)
+  const devId = deviceId()
+  const usedIps: string[] = []
+  for (const h of store.getFull().hosts) {
+    if (h.deviceId === devId) continue
+    for (const r of h.routes ?? []) {
+      if (r.kind === 'easytier' && r.address) usedIps.push(r.address)
+    }
+  }
+  const assignedIpv4 = pickMeshIpv4(devId, usedIps, curStatus?.ip)
+  const cfgPath = easyTierConfigPath()
+  const needWriteConfig = opts.forceReconfigure !== false || !existsSync(cfgPath) || !isLocalEasyTierGroupMatched()
+
+  if (needWriteConfig) {
+    await fs.mkdir(easyTierDir(), { recursive: true })
+    const toml = buildEasyTierToml({
+      hostname: hostname(),
+      ipv4: assignedIpv4,
+      networkName,
+      networkSecret,
+      peers
+    })
+    const tmpCfg = cfgPath + '.tmp'
+    await fs.writeFile(tmpCfg, toml, { mode: 0o600 })
+    const check = await run(core, ['--check-config', '-c', tmpCfg], 10_000)
+    if (check.code !== 0) {
+      await fs.rm(tmpCfg, { force: true }).catch(() => {})
+      throw new Error(`EasyTier 配置校验失败：${check.out.trim().slice(-240)}`)
+    }
+    await fs.rename(tmpCfg, cfgPath)
+  }
+
+  const alreadyOk = !!(curStatus?.running && isLocalEasyTierGroupMatched() && !needWriteConfig)
+  return { core, cfgPath, ipv4: assignedIpv4, needServiceStart: !alreadyOk }
+}
+
+export async function installAndStartService(corePath: string, cfgPath: string): Promise<void> {
   const dir = easyTierDir()
 
   if (process.platform === 'darwin') {
@@ -556,7 +657,8 @@ async function doSetup(opts: MeshSetupOptions): Promise<{ status: LocalEasyTierS
       }
     }
 
-    // 第 6 步：刷新本机地址并同步给设备组里的其他电脑
+    // 第 6 步：开启 EasyTier 内网直连同步监听、刷新本机地址并同步给设备组里的其他电脑
+    await ensureMeshSyncServer().catch(() => null)
     await refreshDevice().catch(() => {})
     if (store.getFull().groupKey) {
       await peerSyncAll().catch(() => {})

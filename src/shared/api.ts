@@ -191,6 +191,18 @@ export interface Api {
     tailscaleDownload(): Promise<void>
     /** 一键配置 Clash Verge Rev 与内网 / Tailscale 共存（自动备份与校验） */
     fixClashVergeTun(): Promise<string>
+    /** 一键全自动配置本机（Clash TUN 共存 + EasyTier 组网 + 单次授权安装 SSH/tmux/Sunshine + 账号初始化 + 加入设备组直连同步） */
+    setupAll(opts?: {
+      mode?: 'host' | 'client'
+      name?: string
+      forceReconfigure?: boolean
+      installSunshine?: boolean
+      sunshineUser?: string
+      sunshinePassword?: string
+      peers?: string[]
+    }): Promise<{ device: LocalDevice; message: string; macNeedsManualSsh?: boolean }>
+    /** 读取当前正在进行或最近一次一键配置的进度（防止切换界面丢失进度） */
+    setupProgress(): Promise<MeshSetupProgress | null>
     /** 一键傻瓜式配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/自启服务 + Sunshine 自动安装/初始化 + 同步） */
     setupMesh(opts?: {
       peers?: string[]

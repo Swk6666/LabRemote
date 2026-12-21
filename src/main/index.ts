@@ -6,6 +6,7 @@ import { registerIpc } from './ipc'
 import { startCliServer, stopCliServer } from './cli-server'
 import { dropAllConns as dropTransferConns, flush as flushTransfers } from './transfers'
 import { initSync } from './sync'
+import { stopMeshSyncServer } from './mesh-sync'
 import { dropAll, dropPersistentTerminals } from './ssh'
 import { stopAll } from './forward'
 
@@ -135,6 +136,7 @@ if (!app.requestSingleInstanceLock()) {
     e.preventDefault()
     void Promise.race([flushTransfers(), new Promise((r) => setTimeout(r, 2000))]).finally(() => {
       stopCliServer()
+      stopMeshSyncServer()
       stopAll()
       dropAll()
       app.quit()

@@ -63,10 +63,14 @@ export function SyncDirSetup({ onDone }: { onDone?: () => void }) {
 
 /** 从配置文件或配置码导入 */
 /** 新电脑加入我的设备：粘贴另一台电脑「添加电脑」给的邀请码，输入配对码（以前的配置码 + 导出密码也行） */
-export function JoinPanel({ onDone }: { onDone?: (r: JoinResult) => void }) {
+export function JoinPanel({ onDone }: { onDone?: (r: JoinResult, autoSetupStarted: boolean) => void }) {
   const { toast } = useUi()
+  const { openSettings, refreshProbes } = useApp()
+  const isMac = api.platform === 'darwin'
   const [text, setText] = useState('')
   const [pin, setPin] = useState('')
+  const [autoSetup, setAutoSetup] = useState(true)
+  const [setupMode, setSetupMode] = useState<'host' | 'client'>(isMac ? 'client' : 'host')
 
   return (
     <div className="form-grid">
@@ -76,6 +80,33 @@ export function JoinPanel({ onDone }: { onDone?: (r: JoinResult) => void }) {
       <Field label="配对码" wide hint="那台电脑上显示的 8 位字母和数字，不区分大小写。以前导出的配置码在这里填导出密码">
         <input className="input mono" value={pin} placeholder="例如 K7M2 QX9P" autoComplete="off" spellCheck={false} onChange={(e) => setPin(e.target.value)} />
       </Field>
+      <div className="wide">
+        <label className="row" style={{ cursor: 'pointer', gap: 8 }}>
+          <input type="checkbox" checked={autoSetup} onChange={(e) => setAutoSetup(e.target.checked)} />
+          <span>
+            <b>加入后立即一键配好这台电脑</b>
+            <span className="muted small">（自动配置跨网直连，期间最多只需输 1 次系统密码）</span>
+          </span>
+        </label>
+        {autoSetup && (
+          <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`btn small ${setupMode === 'host' ? 'primary' : ''}`}
+              onClick={() => setSetupMode('host')}
+            >
+              作为被控电脑（跨网 + SSH + 远程桌面全自动）
+            </button>
+            <button
+              type="button"
+              className={`btn small ${setupMode === 'client' ? 'primary' : ''}`}
+              onClick={() => setSetupMode('client')}
+            >
+              仅作为控制端（仅配跨网直连）
+            </button>
+          </div>
+        )}
+      </div>
       <div className="wide row">
         <AsyncButton
           className="primary"
@@ -90,10 +121,25 @@ export function JoinPanel({ onDone }: { onDone?: (r: JoinResult) => void }) {
             )
             setText('')
             setPin('')
-            onDone?.(r)
+            if (autoSetup) {
+              // 打开「本机」面板实时展示一键配置进度（避免欢迎页卸载导致看不到进度）
+              openSettings('device')
+              onDone?.(r, true)
+              void api.device
+                .setupAll({ mode: setupMode })
+                .then((res) => {
+                  toast(res.message, 'ok')
+                  refreshProbes()
+                })
+                .catch((e) => {
+                  toast(e instanceof Error ? e.message : String(e), 'error')
+                })
+            } else {
+              onDone?.(r, false)
+            }
           }}
         >
-          <Icon name="check" /> 加入
+          <Icon name="check" /> {autoSetup ? '加入并一键配置' : '加入'}
         </AsyncButton>
       </div>
     </div>
