@@ -277,8 +277,8 @@ export function registerIpc(): void {
   handle('overlay:answerLock', (_e, yes: boolean) => overlay.answerLock(!!yes))
 
   // ---- 网络 ----
-  handle('net:probe', (_e, ids: string[]) =>
-    Promise.all(ids.map((id) => routes.probe(id).catch(() => null))).then((r) => r.filter(Boolean))
+  handle('net:probe', (_e, ids: string[], force?: boolean) =>
+    Promise.all(ids.map((id) => routes.probe(id, { force: !!force }).catch(() => null))).then((r) => r.filter(Boolean))
   )
   handle('discovery:start', (_e, hostId: string, ranges?: string) => discovery.discover(hostId, { ranges, trigger: 'manual', reason: 'manual' }))
   handle('discovery:cancel', (_e, hostId: string) => discovery.cancel(hostId))

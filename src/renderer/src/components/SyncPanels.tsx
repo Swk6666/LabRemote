@@ -129,7 +129,7 @@ export function JoinPanel({ onDone }: { onDone?: (r: JoinResult, autoSetupStarte
                 .setupAll({ mode: setupMode })
                 .then((res) => {
                   toast(res.message, 'ok')
-                  refreshProbes()
+                  refreshProbes(true)
                 })
                 .catch((e) => {
                   toast(e instanceof Error ? e.message : String(e), 'error')

@@ -91,15 +91,19 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   }, [hosts, selectedHostId])
 
   const hostIds = useMemo(() => hosts.map((h) => h.id).join(','), [hosts])
-  const refreshProbes = useCallback(() => {
-    const ids = hostIds ? hostIds.split(',') : []
-    if (!ids.length) return
-    void api.net.probe(ids).then((list) => setProbes(Object.fromEntries(list.map((p) => [p.hostId, p]))))
-  }, [hostIds])
+  const refreshProbes = useCallback(
+    (force = false) => {
+      const ids = hostIds ? hostIds.split(',') : []
+      if (!ids.length) return
+      void api.net.probe(ids, force).then((list) => setProbes(Object.fromEntries(list.map((p) => [p.hostId, p]))))
+    },
+    [hostIds]
+  )
 
   useEffect(() => {
-    refreshProbes()
-    const t = setInterval(() => !document.hidden && refreshProbes(), 15000)
+    refreshProbes(false)
+    // 后台每 60 秒轮询一次（且主进程自动复用活跃 SSH 长连接、对 sshd 限流退避），避免触发 Ubuntu 24.04 OpenSSH PerSourcePenalties
+    const t = setInterval(() => !document.hidden && refreshProbes(false), 60_000)
     return () => clearInterval(t)
   }, [refreshProbes])
 
@@ -111,7 +115,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     let timer: ReturnType<typeof setTimeout> | null = null
     const off = api.net.onRouteChanged(() => {
       if (timer) clearTimeout(timer)
-      timer = setTimeout(() => refreshRef.current(), 500)
+      timer = setTimeout(() => refreshRef.current(true), 500)
     })
     return () => {
       off()
@@ -124,7 +128,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       setDiscovery((d) => ({ ...d, [s.hostId]: s }))
       if (s.status === 'found') {
         toast(s.message ?? `已找到新 IP：${s.foundIp}`, 'ok')
-        setTimeout(() => refreshRef.current(), 300)
+        setTimeout(() => refreshRef.current(true), 300)
       }
     })
   }, [toast])

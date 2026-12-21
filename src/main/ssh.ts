@@ -87,11 +87,7 @@ interface ConnectOverrides {
   keepaliveCountMax?: number
 }
 
-/**
- * 建立一条新的 SSH 连接。有多条线路时按规划的顺序尝试：
- * 网络不通、超时、指纹不符就换下一条；认证失败这类换线路也没用的错误直接报出来。
- */
-export async function connect(hostId: string, overrides: ConnectOverrides = {}): Promise<Client> {
+async function connectWithTarget(hostId: string, overrides: ConnectOverrides = {}): Promise<{ client: Client; target: ConnectTarget }> {
   const host = store.getHost(hostId)
   if (!host.host) throw new SshError('主机地址为空')
   const targets = planner ? await planner(hostId) : defaultTargets(host)
@@ -102,7 +98,7 @@ export async function connect(hostId: string, overrides: ConnectOverrides = {}):
     try {
       const c = await connectTo(hostId, t, overrides, last ? 15000 : 8000)
       sshEvents.emit('connected', hostId, t, c)
-      return c
+      return { client: c, target: t }
     } catch (e) {
       lastErr = e
       const mismatch = e instanceof SshError && /主机指纹不匹配/.test(e.message)
@@ -112,6 +108,14 @@ export async function connect(hostId: string, overrides: ConnectOverrides = {}):
     }
   }
   throw lastErr
+}
+
+/**
+ * 建立一条新的 SSH 连接。有多条线路时按规划的顺序尝试：
+ * 网络不通、超时、指纹不符就换下一条；认证失败这类换线路也没用的错误直接报出来。
+ */
+export async function connect(hostId: string, overrides: ConnectOverrides = {}): Promise<Client> {
+  return (await connectWithTarget(hostId, overrides)).client
 }
 
 async function connectTo(hostId: string, t: ConnectTarget, overrides: ConnectOverrides, readyTimeout: number): Promise<Client> {
@@ -193,13 +197,23 @@ async function connectTo(hostId: string, t: ConnectTarget, overrides: ConnectOve
 
 // ---------- 共享连接池 ----------
 const pool = new Map<string, Promise<Client>>()
+const sharedTargets = new Map<string, ConnectTarget>()
+
+/** 返回主机当前已建立的活跃共享 SSH 连接目标（供路由探测和同步复用，避免反复对 22 端口发起未认证探测） */
+export function activeSharedTarget(hostId: string): ConnectTarget | null {
+  return sharedTargets.get(hostId) ?? null
+}
 
 export function getShared(hostId: string): Promise<Client> {
   let p = pool.get(hostId)
   if (p) return p
-  p = connect(hostId).then((c) => {
+  p = connectWithTarget(hostId).then(({ client: c, target }) => {
+    sharedTargets.set(hostId, target)
     const drop = (): void => {
-      if (pool.get(hostId) === p) pool.delete(hostId)
+      if (pool.get(hostId) === p) {
+        pool.delete(hostId)
+        sharedTargets.delete(hostId)
+      }
     }
     c.on('close', drop)
     c.on('end', drop)
@@ -207,7 +221,10 @@ export function getShared(hostId: string): Promise<Client> {
     return c
   })
   p.catch(() => {
-    if (pool.get(hostId) === p) pool.delete(hostId)
+    if (pool.get(hostId) === p) {
+      pool.delete(hostId)
+      sharedTargets.delete(hostId)
+    }
   })
   pool.set(hostId, p)
   return p
@@ -216,6 +233,7 @@ export function getShared(hostId: string): Promise<Client> {
 export function dropShared(hostId: string): void {
   const p = pool.get(hostId)
   pool.delete(hostId)
+  sharedTargets.delete(hostId)
   p?.then((c) => c.end()).catch(() => {})
 }
 

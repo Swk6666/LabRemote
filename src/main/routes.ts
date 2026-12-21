@@ -14,15 +14,17 @@ import { EventEmitter } from 'node:events'
 import type { HostConfig, HostRoute, ProbeResult, RouteKind, RouteStatus } from '../shared/types'
 import { store } from './store'
 import { sshProbe, sunshineProbe } from './tcp'
-import { exec, setRoutePlanner, sshEvents, type ConnectTarget } from './ssh'
+import { activeSharedTarget, exec, setRoutePlanner, sshEvents, type ConnectTarget } from './ssh'
 import { adoptIp, isIPv4, ipToInt, keyscan, lanIdentity, observe } from './discovery'
 import { getTailscaleOverviewFor } from './network-helper'
 
 export const routeEvents = new EventEmitter()
 
 const PROBE_TIMEOUT = 2500
+/** 后台定时探测的最小间隔：避免高频未认证连接触发 Ubuntu 24.04 OpenSSH PerSourcePenalties */
+const BACKGROUND_PROBE_COOLDOWN = 45_000
 /** 规划连接时，上次检测结果在这个时间内就直接用 */
-const PLAN_FRESH = 10_000
+const PLAN_FRESH = 30_000
 /** 备用线路的身份确认：正常 10 分钟一次，指纹不符时 1 分钟后再看 */
 const IDENTITY_RECHECK = 10 * 60_000
 const MISMATCH_RECHECK = 60_000
@@ -69,6 +71,7 @@ interface HostState {
   failed?: boolean
 }
 const hostStates = new Map<string, HostState>()
+const lastProbeResults = new Map<string, ProbeResult>()
 
 /** 备用线路的身份确认缓存：key 里带上期望的指纹，重置指纹后自动作废 */
 const identities = new Map<string, { identity: 'ok' | 'mismatch'; at: number; reachable: boolean }>()
@@ -95,7 +98,7 @@ function setState(hostId: string, statuses: RouteStatus[], active: RouteStatus |
 }
 
 /** 跳板机本身能不能连上（用跳板机自己的线路；跳板机还有跳板机时往下查，最多 3 层） */
-async function jumpReach(jumpHostId: string, depth = 0): Promise<number | null> {
+async function jumpReach(jumpHostId: string, depth = 0, force = false): Promise<number | null> {
   let j: HostConfig
   try {
     j = store.getHost(jumpHostId)
@@ -104,16 +107,30 @@ async function jumpReach(jumpHostId: string, depth = 0): Promise<number | null> 
   }
   if (depth > 3) return null
   const lat = await Promise.all(
-    candidates(j).map((c) => (c.kind === 'jump' ? jumpReach(j.jumpHostId!, depth + 1) : sshProbe(c.address, c.port, PROBE_TIMEOUT)))
+    candidates(j).map((c) =>
+      c.kind === 'jump' ? jumpReach(j.jumpHostId!, depth + 1, force) : sshProbe(c.address, c.port, PROBE_TIMEOUT, { bypassBackoff: force })
+    )
   )
   const ok = lat.filter((x): x is number => x !== null)
   return ok.length ? Math.min(...ok) : null
 }
 
-async function measure(h: HostConfig, list: RouteStatus[]): Promise<void> {
+async function measure(h: HostConfig, list: RouteStatus[], force = false): Promise<void> {
+  const live = !force ? activeSharedTarget(h.id) : null
+  const prevStatuses = hostStates.get(h.id)?.statuses
   await Promise.all(
     list.map(async (s) => {
-      s.latency = s.kind === 'jump' ? await jumpReach(h.jumpHostId!) : await sshProbe(s.address, s.port, PROBE_TIMEOUT)
+      if (s.kind === 'jump') {
+        s.latency = await jumpReach(h.jumpHostId!, 0, force)
+        return
+      }
+      // 后台轮询时，如果该线路已有活跃的认证 SSH 长连接，直接复用状态，避免对 22 端口制造无意义的未认证断开
+      if (live && s.address === live.address && s.port === live.port) {
+        const prev = prevStatuses?.find((p) => p.address === s.address && p.port === s.port)
+        s.latency = prev?.latency ?? 1
+        return
+      }
+      s.latency = await sshProbe(s.address, s.port, PROBE_TIMEOUT, { bypassBackoff: force })
     })
   )
 }
@@ -189,13 +206,19 @@ function lanBroken(hostId: string): boolean {
 }
 
 /**
- * 定时检测（界面每 15 秒一次）：测所有线路 → 核对备用线路的指纹 → 主地址交给 IP 自动查找模块
- * （有备用线路能用时不在网段里扫描，改为连上后直接读服务器的新地址）→ 选线路 → 测 Sunshine 端口
+ * 定时检测（后台每 60 秒一次；手动刷新或线路变化传 force=true 立即重测）：
+ * 测所有线路 → 核对备用线路的指纹 → 主地址交给 IP 自动查找模块 → 选线路 → 测 Sunshine 端口
  */
-export async function probe(hostId: string, depth = 0): Promise<ProbeResult> {
+export async function probe(hostId: string, opts: { force?: boolean; depth?: number } = {}): Promise<ProbeResult> {
+  const force = !!opts.force
+  const depth = opts.depth ?? 0
+  const cached = !force && depth === 0 ? lastProbeResults.get(hostId) : undefined
+  if (cached && Date.now() - cached.checkedAt < BACKGROUND_PROBE_COOLDOWN) {
+    return cached
+  }
   const h = { ...store.getHost(hostId) }
   const statuses = candidates(h)
-  await measure(h, statuses)
+  await measure(h, statuses, force)
   await Promise.all(statuses.map((s) => verify(h, s, false)))
   const altOk = statuses.some((s) => s.kind !== 'lan' && s.kind !== 'jump' && s.latency !== null && s.identity === 'ok')
 
@@ -205,7 +228,7 @@ export async function probe(hostId: string, depth = 0): Promise<ProbeResult> {
   if (lan && r.identity) lan.identity = r.identity
 
   // 检测期间主地址被改了（刚找到新 IP）：这次结果作废，按新地址再测一次
-  if (store.getHost(hostId).host !== h.host && depth < 2) return probe(hostId, depth + 1)
+  if (store.getHost(hostId).host !== h.host && depth < 2) return probe(hostId, { force: true, depth: depth + 1 })
 
   const active = choose(statuses, hostStates.get(hostId)?.active)
   setState(hostId, statuses, active, false)
@@ -227,6 +250,7 @@ export async function probe(hostId: string, depth = 0): Promise<ProbeResult> {
   ])
   r.sunshine = sunshineLat
   if (tsOverview) r.tailscale = tsOverview
+  lastProbeResults.set(hostId, r)
   // 主地址不通、但别的线路能连上：读一下服务器现在的地址（IP 变了的话就地更新，不用扫描网段）
   if (active && active.id !== 'lan' && active.kind !== 'jump' && lanBroken(hostId)) scheduleLearn(hostId, true)
   return r
@@ -252,7 +276,7 @@ async function plan(hostId: string): Promise<ConnectTarget[]> {
     statuses = st.statuses
   } else {
     statuses = all
-    await measure(h, statuses)
+    await measure(h, statuses, true)
     await Promise.all(statuses.map((s) => verify(h, s, true)))
     const lan = statuses.find((s) => s.id === 'lan')
     if (lan && discoveryHandlesLan(h)) lan.identity = lanIdentity(hostId, lan.address)

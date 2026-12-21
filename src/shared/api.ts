@@ -256,8 +256,8 @@ export interface Api {
     answerLock(yes: boolean): Promise<void>
   }
   net: {
-    /** 检测所有线路并选出当前使用的线路 */
-    probe(hostIds: string[]): Promise<ProbeResult[]>
+    /** 检测所有线路并选出当前使用的线路（force=true 时跳过后台缓存和退避立即重测） */
+    probe(hostIds: string[], force?: boolean): Promise<ProbeResult[]>
     wake(hostId: string): Promise<string>
     /** 连上服务器读取它的 IPv6 / Tailscale / ZeroTier 地址，记为备用线路；返回说明文字 */
     learnRoutes(hostId: string): Promise<string>

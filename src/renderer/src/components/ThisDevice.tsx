@@ -126,7 +126,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
       setMeshProg(p)
       if (p.phase === 'done') {
         void load()
-        refreshProbes()
+        refreshProbes(true)
       }
     })
   }, [load, refreshProbes])
@@ -191,7 +191,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
       setD(res.device)
       setSunPass('')
       toast(res.message, 'ok')
-      refreshProbes()
+      refreshProbes(true)
     } catch (e) {
       setMeshProg({ phase: 'error', message: errMsg(e) })
       throw e
@@ -306,7 +306,7 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
             用邀请码加入…
           </button>
           {config.inDeviceGroup && (
-            <AsyncButton className="ghost" onClick={async () => { toast(await api.sync.peerNow(), 'ok'); refreshProbes() }} title="立即经 EasyTier 与 SSH 同步设备列表">
+            <AsyncButton className="ghost" onClick={async () => { toast(await api.sync.peerNow(), 'ok'); refreshProbes(true) }} title="立即经 EasyTier 与 SSH 同步设备列表">
               <Icon name="sync" size={14} /> 立即同步
             </AsyncButton>
           )}

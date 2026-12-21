@@ -12,9 +12,9 @@ import { powerMonitor } from 'electron'
 import type { Client, SFTPWrapper } from 'ssh2'
 import type { HostConfig } from '../shared/types'
 import { store, normalizeConfig, type FullConfig } from './store'
-import { getShared, sshEvents } from './ssh'
-import { tcpProbe } from './tcp'
-import { candidates } from './routes'
+import { activeSharedTarget, getShared, sshEvents } from './ssh'
+import { sshProbe } from './tcp'
+import { activeRoute, candidates } from './routes'
 import { ensureMeshSyncServer, setMeshSyncHandlers, syncMeshPeers } from './mesh-sync'
 
 export const MAILBOX_DIR = '.labremote'
@@ -181,10 +181,11 @@ export function peers(): HostConfig[] {
   return cfg.hosts.filter((h) => h.deviceId && h.deviceId !== me && !removed.has(h.deviceId) && h.auth === 'key' && !!h.keyId)
 }
 
-/** 只做 TCP 探测：连不上的电脑不去建 SSH 连接（不会触发换 IP 的扫描，也不会等超时） */
+/** 优先复用已有活跃连接或最近检测结论，避免每分钟对 22 端口制造未认证 TCP 断开触发 sshd 限流 */
 async function reachable(h: HostConfig): Promise<boolean> {
+  if (activeSharedTarget(h.id) || activeRoute(h.id)) return true
   const list = candidates(h).filter((s) => s.kind !== 'jump')
-  const r = await Promise.all(list.map((s) => tcpProbe(s.address, s.port, 2000)))
+  const r = await Promise.all(list.map((s) => sshProbe(s.address, s.port, 2000)))
   return r.some((x) => x !== null)
 }
 

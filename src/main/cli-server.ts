@@ -167,7 +167,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
     case 'net.probe': {
       const target = typeof params.target === 'string' ? params.target.trim() : ''
       const targets = target ? [resolveHost(target)] : visibleHosts()
-      const results = await Promise.all(targets.map((h) => routes.probe(h.id)))
+      const results = await Promise.all(targets.map((h) => routes.probe(h.id, { force: true })))
       return results.map((r, i) => ({
         ...r,
         name: targets[i].name,
@@ -178,7 +178,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
 
     case 'route.list': {
       const h = resolveHost(String(params.target ?? ''))
-      const res = await routes.probe(h.id)
+      const res = await routes.probe(h.id, { force: true })
       return { host: h.name, alias: integ.aliasOf(h), active: routes.activeRoute(h.id), routes: res.routes ?? [], tailscale: res.tailscale }
     }
 

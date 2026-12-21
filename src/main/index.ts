@@ -8,6 +8,7 @@ import { dropAllConns as dropTransferConns, flush as flushTransfers } from './tr
 import { initSync } from './sync'
 import { stopMeshSyncServer } from './mesh-sync'
 import { dropAll, dropPersistentTerminals } from './ssh'
+import { clearSshBackoff } from './tcp'
 import { stopAll } from './forward'
 
 let mainWindow: BrowserWindow | null = null
@@ -118,6 +119,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow()
     // 睡眠唤醒后旧连接大多已失效，让 tmux 终端立即重连而不是等保活超时
     powerMonitor.on('resume', () => {
+      clearSshBackoff()
       dropPersistentTerminals()
       // 传输用的连接多半也断了：立即断开，让传输任务马上重连续传
       dropTransferConns()

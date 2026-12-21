@@ -32,7 +32,7 @@ export interface AppState {
   sessionRenamed: (hostId: string, from: string, to: string) => void
   editHost: (host: HostConfig | null) => void
   openSettings: (tab?: string) => void
-  refreshProbes: () => void
+  refreshProbes: (force?: boolean) => void
 }
 
 export const AppCtx = createContext<AppState | null>(null)

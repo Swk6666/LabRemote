@@ -320,7 +320,7 @@ function OfflineCard({ host }: { host: HostConfig }) {
             {ts?.localState === 'needsLogin' ? '登录 Tailscale' : '开启 Tailscale'}
           </AsyncButton>
         )}
-        <AsyncButton onClick={async () => refreshProbes()}>
+        <AsyncButton onClick={async () => refreshProbes(true)}>
           <Icon name="refresh" /> 重新检测
         </AsyncButton>
         <button className="btn ghost" onClick={() => openSettings('device')}>

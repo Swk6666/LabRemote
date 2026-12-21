@@ -27,25 +27,64 @@ export function tcpProbe(host: string, port: number, timeoutMs = 1500): Promise<
   })
 }
 
+export interface SshProbeOptions {
+  /** 跳过 OpenSSH PerSourcePenalties 静默退避（手动点「重新检测」或马上建立连接时为 true） */
+  bypassBackoff?: boolean
+}
+
+/** 检测到远端 sshd 连上即秒断且 0 字节（常见于 Ubuntu 24.04 OpenSSH PerSourcePenalties / fail2ban）后的静默退避时长 */
+const SSH_PENALTY_BACKOFF_MS = 90_000
+const sshPenaltyUntil = new Map<string, number>()
+
+export function clearSshBackoff(host?: string, port?: number): void {
+  if (host && port) sshPenaltyUntil.delete(`${host}:${port}`)
+  else sshPenaltyUntil.clear()
+}
+
+export function sshBackoffRemaining(host: string, port: number): number {
+  const until = sshPenaltyUntil.get(`${host}:${port}`)
+  return until ? Math.max(0, until - Date.now()) : 0
+}
+
 /**
  * SSH 端口探测：TCP 连上后必须收到对端发来的「SSH-」版本头（RFC 4253）才算连通。
  * 不会被 Clash gvisor TUN 的本地假握手误导，返回值也是真实的往返耗时。
+ * 当远端连上 22 端口却立刻返回 0 字节断开（OpenSSH PerSourcePenalties 限流特征）时自动静默退避 90 秒，
+ * 避免继续探测把 sshd 惩罚窗口越续越久。
  */
-export function sshProbe(host: string, port: number, timeoutMs = 2500): Promise<number | null> {
+export function sshProbe(host: string, port: number, timeoutMs = 2500, opts: SshProbeOptions = {}): Promise<number | null> {
   return new Promise((resolve) => {
     if (!host) return resolve(null)
+    const key = `${host}:${port}`
+    if (!opts.bypassBackoff) {
+      const until = sshPenaltyUntil.get(key)
+      if (until && Date.now() < until) return resolve(null)
+    }
     const start = Date.now()
     let settled = false
+    let connected = false
+    let timedOut = false
     let buf = ''
     const sock = net.connect({ host, port })
-    const timer = setTimeout(() => done(null), timeoutMs)
+    const timer = setTimeout(() => {
+      timedOut = true
+      done(null)
+    }, timeoutMs)
     const done = (v: number | null): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (v !== null) {
+        sshPenaltyUntil.delete(key)
+      } else if (connected && !buf.length && !timedOut && Date.now() - start >= 5) {
+        sshPenaltyUntil.set(key, Date.now() + SSH_PENALTY_BACKOFF_MS)
+      }
       sock.destroy()
       resolve(v)
     }
+    sock.once('connect', () => {
+      connected = true
+    })
     sock.on('data', (chunk: Buffer) => {
       buf += chunk.toString('latin1')
       if (/(^|\r?\n)SSH-/.test(buf)) return done(Math.max(1, Date.now() - start))
