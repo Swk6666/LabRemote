@@ -28,12 +28,15 @@ export function currentOs(): HostOS {
 
 export function tailscaleUdpRules(os: HostOS): string[] {
   const portRules = [
+    'DST-PORT,11010,DIRECT',
+    'SRC-PORT,11010,DIRECT',
     'AND,((NETWORK,udp),(DST-PORT,3478)),DIRECT',
     'AND,((NETWORK,udp),(SRC-PORT,41641)),DIRECT',
     'AND,((NETWORK,udp),(DST-PORT,41641)),DIRECT'
   ]
   if (os === 'macos') {
     return [
+      'PROCESS-NAME,easytier-core,DIRECT',
       ...portRules,
       'AND,((PROCESS-NAME,io.tailscale.ipn.macsys.network-extension),(NETWORK,udp)),DIRECT',
       'AND,((PROCESS-NAME,Tailscale),(NETWORK,udp)),DIRECT'
@@ -41,12 +44,13 @@ export function tailscaleUdpRules(os: HostOS): string[] {
   }
   if (os === 'windows') {
     return [
+      'PROCESS-NAME,easytier-core.exe,DIRECT',
       ...portRules,
       'AND,((PROCESS-NAME,tailscaled.exe),(NETWORK,udp)),DIRECT',
       'AND,((PROCESS-NAME,tailscale-ipn.exe),(NETWORK,udp)),DIRECT'
     ]
   }
-  return [...portRules, 'AND,((PROCESS-NAME,tailscaled),(NETWORK,udp)),DIRECT']
+  return ['PROCESS-NAME,easytier-core,DIRECT', ...portRules, 'AND,((PROCESS-NAME,tailscaled),(NETWORK,udp)),DIRECT']
 }
 
 export function clashTunSnippet(os: HostOS = currentOs()): string {
@@ -58,7 +62,7 @@ tun:
   route-exclude-address:
 ${cidrs}
 
-# 2. 让 Tailscale 的 UDP 打洞流量直连（放在普通分流规则之前，用户自定义置顶规则之后）
+# 2. 让 EasyTier 和 Tailscale 的打洞直连流量不走代理（放在普通分流规则之前，用户自定义置顶规则之后）
 rules:
 ${rules}`
 }
@@ -709,7 +713,7 @@ export async function getProxyTunStatus(): Promise<LocalProxyTunStatus> {
     const rules = tailscaleUdpRules(os)
     const hasUdpDirect = rules.every((r) => runtimeYaml.includes(r) || scriptText.includes(r))
     if (!hasUdpDirect) {
-      issues.push('未给 Tailscale UDP 打洞流量配置直连规则（可能被迫走海外中转、远程桌面卡顿）')
+      issues.push('未给 EasyTier / Tailscale 打洞流量配置直连规则（可能经过代理 TUN 或中转导致延迟飙高）')
     }
     return {
       detected: true,

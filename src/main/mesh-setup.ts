@@ -126,6 +126,7 @@ ${peerBlocks}
 
 [flags]
 latency_first = true
+bind_device = true
 `
 }
 
@@ -386,7 +387,8 @@ export async function prepareEasyTier(opts: {
   }
   const assignedIpv4 = pickMeshIpv4(devId, usedIps, curStatus?.ip)
   const cfgPath = easyTierConfigPath()
-  const needWriteConfig = opts.forceReconfigure !== false || !existsSync(cfgPath) || !isLocalEasyTierGroupMatched()
+  const hasBindDevice = existsSync(cfgPath) && /bind_device\s*=\s*true/.test(readFileSync(cfgPath, 'utf8'))
+  const needWriteConfig = opts.forceReconfigure !== false || !existsSync(cfgPath) || !isLocalEasyTierGroupMatched() || !hasBindDevice
 
   if (needWriteConfig) {
     await fs.mkdir(easyTierDir(), { recursive: true })
@@ -581,7 +583,8 @@ async function doSetup(opts: MeshSetupOptions): Promise<{ status: LocalEasyTierS
     }
     const assignedIpv4 = pickMeshIpv4(devId, usedIps, curStatus?.ip)
     const cfgPath = easyTierConfigPath()
-    const needWriteConfig = opts.forceReconfigure !== false || !existsSync(cfgPath) || !isLocalEasyTierGroupMatched()
+    const hasBindDevice = existsSync(cfgPath) && /bind_device\s*=\s*true/.test(readFileSync(cfgPath, 'utf8'))
+    const needWriteConfig = opts.forceReconfigure !== false || !existsSync(cfgPath) || !isLocalEasyTierGroupMatched() || !hasBindDevice
 
     if (needWriteConfig) {
       await fs.mkdir(easyTierDir(), { recursive: true })
