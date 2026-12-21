@@ -11,7 +11,13 @@ interface ApiResponse {
   json?: unknown
 }
 
-export async function sunshineRequest(hostId: string, method: string, path: string, body?: unknown): Promise<ApiResponse> {
+export async function sunshineRequest(
+  hostId: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  timeoutMs = 15000
+): Promise<ApiResponse> {
   const host = store.getHost(hostId)
   const sun = host.sunshine
   if (!sun.username || !sun.password) throw new Error('未填写 Sunshine Web 账号密码（主机设置 → Sunshine）')
@@ -19,8 +25,16 @@ export async function sunshineRequest(hostId: string, method: string, path: stri
   const stream = await forwardOut(hostId, '127.0.0.1', port)
   const payload = body === undefined ? undefined : JSON.stringify(body)
   return new Promise<ApiResponse>((resolve, reject) => {
+    const cleanup = (): void => {
+      try {
+        stream.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
     const req = https.request(
       {
+        agent: false,
         method,
         host: '127.0.0.1',
         port,
@@ -28,8 +42,8 @@ export async function sunshineRequest(hostId: string, method: string, path: stri
         rejectUnauthorized: false,
         headers: {
           Authorization: 'Basic ' + Buffer.from(`${sun.username}:${sun.password}`).toString('base64'),
-          'Content-Type': 'application/json',
-          ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {})
+          Connection: 'close',
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {})
         },
         createConnection: () => tls.connect({ socket: stream, rejectUnauthorized: false })
       },
@@ -37,6 +51,7 @@ export async function sunshineRequest(hostId: string, method: string, path: stri
         const chunks: Buffer[] = []
         res.on('data', (d: Buffer) => chunks.push(d))
         res.on('end', () => {
+          cleanup()
           const text = Buffer.concat(chunks).toString('utf8')
           let json: unknown
           try {
@@ -48,8 +63,9 @@ export async function sunshineRequest(hostId: string, method: string, path: stri
         })
       }
     )
-    req.setTimeout(10000, () => req.destroy(new Error('Sunshine API 请求超时')))
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('Sunshine API 请求超时')))
     req.on('error', (e) => {
+      cleanup()
       const msg = /ECONNREFUSED|Channel open failure|Connection refused/i.test(e.message)
         ? `服务器上的 Sunshine Web 端口 ${port} 无法连接，Sunshine 可能没有运行`
         : e.message
@@ -63,9 +79,46 @@ function isTrue(v: unknown): boolean {
   return v === true || v === 'true'
 }
 
-/** 把 Moonlight 显示的 PIN 提交给 Sunshine。返回 true 表示 Sunshine 接受了 */
+/** 列出新版 Sunshine (v2026+) 当前挂起的配对会话 ID；旧版不支持 GET /api/pin 时返回空数组 */
+export async function listPendingPairings(hostId: string): Promise<string[]> {
+  const r = await sunshineRequest(hostId, 'GET', '/api/pin')
+  if (r.status === 401) throw new Error('Sunshine 账号或密码错误')
+  if (r.status >= 400) return []
+  const j = r.json as { pairings?: { id?: string }[] } | undefined
+  return (j?.pairings ?? []).map((p) => p?.id).filter((id): id is string => typeof id === 'string' && !!id)
+}
+
+/** 清理新版 Sunshine 上残留的未完成配对会话（避免报 409 A pairing session already exists） */
+export async function clearPendingPairings(hostId: string): Promise<void> {
+  const ids = await listPendingPairings(hostId)
+  for (const pairing_id of ids) {
+    await sunshineRequest(hostId, 'DELETE', '/api/pin', { pairing_id }).catch(() => {})
+  }
+}
+
+/** 把 Moonlight 显示的 PIN 提交给 Sunshine（自动兼容新版 v2026 pairing_id 协议与旧版协议）。返回 true 表示 Sunshine 接受了 */
 export async function submitPin(hostId: string, pin: string): Promise<boolean> {
-  const r = await sunshineRequest(hostId, 'POST', '/api/pin', { pin, name: `LabRemote-${hostname()}` })
+  const name = `LabRemote-${hostname()}`
+  const rGet = await sunshineRequest(hostId, 'GET', '/api/pin')
+  if (rGet.status === 401) throw new Error('Sunshine 账号或密码错误')
+  if (rGet.status === 200) {
+    const j = rGet.json as { pairings?: { id?: string }[] } | undefined
+    const ids = (j?.pairings ?? []).map((p) => p?.id).filter((id): id is string => typeof id === 'string' && !!id)
+    if (!ids.length) return false
+    // 优先提交最新建立的配对会话；Sunshine POST /api/pin 会等待最多 ping_timeout(默认10s)，给足 20s 超时
+    for (const pairing_id of [...ids].reverse()) {
+      const r = await sunshineRequest(hostId, 'POST', '/api/pin', { pairing_id, pin, name }, 20000)
+      if (r.status === 401) throw new Error('Sunshine 账号或密码错误')
+      const res = r.json as { status?: unknown } | undefined
+      if (r.status < 400 && isTrue(res?.status)) return true
+    }
+    return false
+  }
+  if (rGet.status !== 404 && rGet.status !== 405) {
+    throw new Error(`Sunshine 返回错误 ${rGet.status}：${rGet.body.slice(0, 200)}`)
+  }
+  // 兼容旧版 Sunshine（不支持 GET /api/pin）
+  const r = await sunshineRequest(hostId, 'POST', '/api/pin', { pin, name }, 20000)
   if (r.status === 401) throw new Error('Sunshine 账号或密码错误')
   if (r.status >= 400) throw new Error(`Sunshine 返回错误 ${r.status}：${r.body.slice(0, 200)}`)
   const j = r.json as { status?: unknown } | undefined

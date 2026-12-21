@@ -7,6 +7,7 @@ import { startCliServer, stopCliServer } from './cli-server'
 import { dropAllConns as dropTransferConns, flush as flushTransfers } from './transfers'
 import { initSync } from './sync'
 import { stopMeshSyncServer } from './mesh-sync'
+import { notifyNetworkChanged, startRelayMonitor, stopRelayMonitor } from './mesh-relay'
 import { dropAll, dropPersistentTerminals } from './ssh'
 import { clearSshBackoff } from './tcp'
 import { stopAll } from './forward'
@@ -115,14 +116,16 @@ if (!app.requestSingleInstanceLock()) {
       }
     }).catch((e) => console.error('启动本地 CLI 服务失败', e))
     initSync()
+    startRelayMonitor()
     buildMenu()
     createWindow()
-    // 睡眠唤醒后旧连接大多已失效，让 tmux 终端立即重连而不是等保活超时
+    // 睡眠唤醒后旧连接大多已失效，让 tmux 终端立即重连、EasyTier 立即刷新中继连接而不是等保活超时
     powerMonitor.on('resume', () => {
       clearSshBackoff()
       dropPersistentTerminals()
       // 传输用的连接多半也断了：立即断开，让传输任务马上重连续传
       dropTransferConns()
+      notifyNetworkChanged()
     })
     // 点程序坞图标：主窗口关掉了就重新打开（远程桌面的悬浮球窗口不算）
     app.on('activate', () => {
@@ -137,6 +140,7 @@ if (!app.requestSingleInstanceLock()) {
     quitting = true
     e.preventDefault()
     void Promise.race([flushTransfers(), new Promise((r) => setTimeout(r, 2000))]).finally(() => {
+      stopRelayMonitor()
       stopCliServer()
       stopMeshSyncServer()
       stopAll()

@@ -47,9 +47,10 @@ const RELEASE_API = 'https://api.github.com/repos/EasyTier/EasyTier/releases/lat
 const RELEASE_PAGE = 'https://github.com/EasyTier/EasyTier/releases/latest'
 const IDLE_TIMEOUT_MS = 60_000
 
-/** 经实测可用的国内公共引导/中继节点（直连 IP，避开 Clash fake-ip 污染） */
+/** 经实测 0 丢包、低延迟且允许中转的国内公共引导/中继节点（直连 IP，避开 Clash fake-ip 污染） */
 export const DEFAULT_EASYTIER_PEERS = [
-  'tcp://47.97.161.109:11010',
+  'tcp://47.103.35.100:11010',
+  'tcp://183.230.36.171:11010',
   'tcp://101.251.179.30:11010'
 ]
 
@@ -419,8 +420,10 @@ export async function prepareEasyTier(opts: {
   }
   const assignedIpv4 = pickMeshIpv4(devId, usedIps, curStatus?.ip)
   const cfgPath = easyTierConfigPath()
-  const hasBindDevice = existsSync(cfgPath) && /bind_device\s*=\s*true/.test(readFileSync(cfgPath, 'utf8'))
-  const needWriteConfig = opts.forceReconfigure !== false || !existsSync(cfgPath) || !isLocalEasyTierGroupMatched() || !hasBindDevice
+  const curCfgText = existsSync(cfgPath) ? readFileSync(cfgPath, 'utf8') : ''
+  const hasBindDevice = /bind_device\s*=\s*true/.test(curCfgText)
+  const hasCurrentRelays = peers.every((p) => curCfgText.includes(p))
+  const needWriteConfig = opts.forceReconfigure !== false || !curCfgText || !isLocalEasyTierGroupMatched() || !hasBindDevice || !hasCurrentRelays
 
   if (needWriteConfig) {
     await fs.mkdir(easyTierDir(), { recursive: true })
@@ -615,8 +618,10 @@ async function doSetup(opts: MeshSetupOptions): Promise<{ status: LocalEasyTierS
     }
     const assignedIpv4 = pickMeshIpv4(devId, usedIps, curStatus?.ip)
     const cfgPath = easyTierConfigPath()
-    const hasBindDevice = existsSync(cfgPath) && /bind_device\s*=\s*true/.test(readFileSync(cfgPath, 'utf8'))
-    const needWriteConfig = opts.forceReconfigure !== false || !existsSync(cfgPath) || !isLocalEasyTierGroupMatched() || !hasBindDevice
+    const curCfgText = existsSync(cfgPath) ? readFileSync(cfgPath, 'utf8') : ''
+    const hasBindDevice = /bind_device\s*=\s*true/.test(curCfgText)
+    const hasCurrentRelays = peers.every((p) => curCfgText.includes(p))
+    const needWriteConfig = opts.forceReconfigure !== false || !curCfgText || !isLocalEasyTierGroupMatched() || !hasBindDevice || !hasCurrentRelays
 
     if (needWriteConfig) {
       await fs.mkdir(easyTierDir(), { recursive: true })

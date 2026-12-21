@@ -9,25 +9,38 @@ import { join } from 'node:path'
 import type { HostOS, LocalEasyTierStatus, LocalProxyTunStatus, LocalTailscaleStatus, TailscalePeerInfo } from '../shared/types'
 import { tcpProbe } from './tcp'
 
-/** 代理 TUN 模式必须排除的网段：私网段 + Tailscale + 教育网 IPv6 */
+/** EasyTier 国内公共中继与国内 STUN 直连 IP：在系统路由表层直接绕过代理 TUN，避免额外延迟与 UDP 打洞端口被随机化 */
+export const EASYTIER_EXCLUDE_CIDRS = [
+  '47.103.35.100/32',
+  '183.230.36.171/32',
+  '101.251.179.30/32',
+  '47.97.161.109/32',
+  '111.206.174.3/32',
+  '106.13.248.6/32'
+] as const
+
+/** 代理 TUN 模式必须排除的网段：私网段 + Tailscale + 教育网 IPv6 + EasyTier 引导/STUN 节点 */
 export const REQUIRED_EXCLUDE_CIDRS = [
   '10.0.0.0/8',
   '172.16.0.0/12',
   '192.168.0.0/16',
   '100.64.0.0/10',
   'fd7a:115c:a1e0::/48',
-  '2001:da8::/32'
+  '2001:da8::/32',
+  ...EASYTIER_EXCLUDE_CIDRS
 ] as const
 
 /**
  * Clash Verge fake-ip 白名单（返回真实 IP，不分配 198.18.x.x 假 IP）：
- * 防止切换配置或重启 Clash 后 ToDesk、Tailscale、STUN、国内 Linux 镜像源卡死在过期假 IP 上。
+ * 防止切换配置或重启 Clash 后 ToDesk、Tailscale、EasyTier、STUN、国内 Linux 镜像源卡死在过期假 IP 上。
  */
 export const REQUIRED_FAKE_IP_FILTERS = [
   '*.lan',
   '*.local',
   '+.ts.net',
   '+.todesk.com',
+  '+.easytier.cn',
+  '+.easytier.top',
   'stun.*',
   '+.stun.*.*',
   'cn.archive.ubuntu.com',

@@ -16,6 +16,7 @@ import * as moon from './moonlight'
 import * as device from './device'
 import * as netHelper from './network-helper'
 import * as mesh from './mesh-setup'
+import * as meshRelay from './mesh-relay'
 import * as setupAll from './setup-all'
 import * as peersync from './peersync'
 import * as sync from './sync'
@@ -282,6 +283,26 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const appName = typeof params.app === 'string' && params.app.trim() ? params.app.trim() : undefined
       const message = await moon.stream(h.id, appName)
       return { host: h.name, message, active: routes.activeRoute(h.id) }
+    }
+
+    case 'desktop.pair': {
+      const h = resolveHost(String(params.target ?? ''))
+      const res = await moon.pair(h.id)
+      return { host: h.name, ...res }
+    }
+
+    case 'relay.status': {
+      const snap = await meshRelay.inspectRelays()
+      if (!snap) return { running: false, relays: [], publicPeers: [], devicePeers: [] }
+      return { running: true, relays: snap.connectors, publicPeers: snap.publicPeers, devicePeers: snap.devicePeers }
+    }
+
+    case 'relay.optimize': {
+      return meshRelay.optimizeRelays({
+        forceCycle: !!params.cycle,
+        includeOnlineDiscovery: true,
+        syncRemote: params.syncRemote !== false
+      })
     }
 
     case 'sync.now': {

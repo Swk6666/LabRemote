@@ -326,6 +326,19 @@ export interface LocalEasyTierStatus {
   peers?: { ipv4: string; hostname: string; cost: string; latencyMs?: number }[]
 }
 
+/** EasyTier 中继自动择优 / 热切换结果 */
+export interface EasyTierRelayOptimizeResult {
+  ok: boolean
+  added: string[]
+  removed: string[]
+  cycled: boolean
+  syncedHosts?: string[]
+  relays: { uri: string; status: number }[]
+  publicPeers: { hostname: string; latMs?: number; lossPct?: number; tunnel?: string }[]
+  devicePeers: { ipv4: string; hostname: string; cost: string; latMs?: number; lossPct?: number }[]
+  message: string
+}
+
 /** 本机作为被控电脑的状态（设置 →「本机」） */
 export interface LocalDevice {
   deviceId: string

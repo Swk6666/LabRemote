@@ -128,7 +128,9 @@ function help(): void {
   route rm <主机> <地址或ID>    删除备用线路
   route learn <主机>           从服务器自动读取 IPv6 / EasyTier / Tailscale 地址
   ssh <主机> [远程命令...]      经当前最优线路直接登录 SSH 或执行远程命令
-  desktop <主机> [应用名]       经当前最优线路启动 Moonlight 远程桌面（带悬浮球）
+  desktop <主机> [应用名]       经当前最优线路启动 Moonlight 远程桌面（未配对时自动配对）
+  pair <主机>                  自动完成本机 Moonlight 与远端 Sunshine 的配对
+  relay [optimize] [--cycle]   查看 EasyTier 中继质量，或免密码自动热切到低延迟优质中继
   doctor                       检查本机 SSH / Sunshine / Tailscale / EasyTier / 代理 TUN 状态
   tailscale up | proxy         启动本机 Tailscale / 为 Linux tailscaled 配置代理
   tun fix                      一键配置 Clash Verge TUN 共存（自动备份，保留原有置顶规则）
@@ -165,7 +167,7 @@ function parseArgs(argv: string[]): ParsedArgs {
         flags[a.slice(2, eq)] = a.slice(eq + 1)
       } else {
         const k = a.slice(2)
-        if (['json', 'launch', 'help', 'no-sunshine', 'host', 'client'].includes(k)) {
+        if (['json', 'launch', 'help', 'no-sunshine', 'host', 'client', 'cycle', 'local-only'].includes(k)) {
           flags[k] = true
         } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
           flags[k] = argv[++i]
@@ -375,6 +377,61 @@ async function main(): Promise<void> {
     else {
       const via = r.active ? `（${r.active.label} · ${r.active.address}${r.active.latency != null ? ` · ${r.active.latency} ms` : ''}）` : ''
       console.log(c.green(`${r.message}${via}`))
+    }
+    return
+  }
+
+  if (cmd === 'pair') {
+    const target = positional[1]
+    if (!target) throw new Error('用法：labremote pair <主机>')
+    if (!asJson) console.error(c.dim(`正在经 SSH 隧道自动配对 ${target}...`))
+    const r = await rpc<{ host: string; ok: boolean; manualPin?: string; message: string }>(ctl, 'desktop.pair', { target })
+    if (asJson) console.log(JSON.stringify(r, null, 2))
+    else console.log(r.ok ? c.green(`${r.host}：${r.message}`) : c.yellow(`${r.host}：${r.message}`))
+    if (!r.ok && !r.manualPin) process.exit(1)
+    return
+  }
+
+  if (cmd === 'relay') {
+    const sub = (positional[1] ?? 'status').toLowerCase()
+    if (sub === 'optimize' || sub === 'fix' || sub === 'opt') {
+      const cycle = !!flags['cycle']
+      if (!asJson) console.error(c.dim('正在测速并免密码热优化 EasyTier 中继节点...'))
+      const r = await rpc<{
+        ok: boolean
+        added: string[]
+        removed: string[]
+        relays: { uri: string; status: number }[]
+        publicPeers: { hostname: string; latMs?: number; lossPct?: number }[]
+        devicePeers: { ipv4: string; hostname: string; cost: string; latMs?: number; lossPct?: number }[]
+        message: string
+      }>(ctl, 'relay.optimize', { cycle, syncRemote: !flags['local-only'] })
+      if (asJson) console.log(JSON.stringify(r, null, 2))
+      else {
+        console.log(r.ok ? c.green(r.message) : c.yellow(r.message))
+        for (const p of r.publicPeers) {
+          console.log(`  中继 ${p.hostname.padEnd(32)}  ${p.latMs != null ? `${p.latMs} ms` : '-'}  丢包 ${p.lossPct != null ? `${p.lossPct}%` : '-'}`)
+        }
+        for (const d of r.devicePeers) {
+          console.log(`  设备 ${d.hostname.padEnd(28)} (${d.ipv4})  ${d.cost}  ${d.latMs != null ? `${d.latMs} ms` : '-'}  丢包 ${d.lossPct != null ? `${d.lossPct}%` : '-'}`)
+        }
+      }
+      if (!r.ok) process.exit(1)
+      return
+    }
+    const r = await rpc<{
+      running: boolean
+      relays: { uri: string; status: number }[]
+      publicPeers: { hostname: string; latMs?: number; lossPct?: number }[]
+      devicePeers: { ipv4: string; hostname: string; cost: string; latMs?: number; lossPct?: number }[]
+    }>(ctl, 'relay.status')
+    if (asJson) console.log(JSON.stringify(r, null, 2))
+    else if (!r.running) console.log(c.yellow('EasyTier 当前未运行'))
+    else {
+      console.log(c.b('EasyTier 中继与设备质量'))
+      for (const rel of r.relays) console.log(`  连接器 ${rel.uri}  ${rel.status === 0 ? c.green('已连接') : c.yellow(`状态 ${rel.status}`)}`)
+      for (const p of r.publicPeers) console.log(`  中继   ${p.hostname.padEnd(32)}  ${p.latMs != null ? `${p.latMs} ms` : '-'}  丢包 ${p.lossPct != null ? `${p.lossPct}%` : '-'}`)
+      for (const d of r.devicePeers) console.log(`  设备   ${d.hostname.padEnd(28)} (${d.ipv4})  ${d.cost}  ${d.latMs != null ? `${d.latMs} ms` : '-'}  丢包 ${d.lossPct != null ? `${d.lossPct}%` : '-'}`)
     }
     return
   }

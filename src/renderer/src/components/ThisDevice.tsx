@@ -329,6 +329,20 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
               <Icon name="sync" size={14} /> 立即同步
             </AsyncButton>
           )}
+          {et?.running && (
+            <AsyncButton
+              className="ghost"
+              onClick={async () => {
+                const res = await api.device.optimizeRelays({ forceCycle: false, syncRemote: true })
+                toast(res.message, res.ok ? 'ok' : 'error')
+                await load()
+                refreshProbes(true)
+              }}
+              title="免密码自动测速并热切换到低延迟、0 丢包的国内优质中继节点"
+            >
+              <Icon name="refresh" size={14} /> 优化中继
+            </AsyncButton>
+          )}
         </div>
 
         <p className="muted small" style={{ marginTop: 4 }}>

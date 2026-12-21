@@ -22,6 +22,7 @@ import * as discovery from './discovery'
 import * as device from './device'
 import * as netHelper from './network-helper'
 import * as mesh from './mesh-setup'
+import * as meshRelay from './mesh-relay'
 import * as setupAll from './setup-all'
 import * as overlay from './overlay'
 
@@ -335,6 +336,13 @@ export function registerIpc(): void {
   handle('device:joinPassphrase', (_e, opts: setupAll.JoinPassphraseOptions) => setupAll.joinByPassphrase(opts))
   handle('device:setupProgress', () => mesh.getSetupProgress())
   handle('device:setMeshPeers', (_e, peers: string[]) => store.setMeshPeers(Array.isArray(peers) ? peers : []))
+  handle('device:optimizeRelays', (_e, opts?: { forceCycle?: boolean; syncRemote?: boolean }) =>
+    meshRelay.optimizeRelays({
+      forceCycle: !!opts?.forceCycle,
+      includeOnlineDiscovery: true,
+      syncRemote: opts?.syncRemote !== false
+    })
+  )
 
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {

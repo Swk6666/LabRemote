@@ -139,6 +139,7 @@ const api: Api = {
     joinPassphrase: call('device:joinPassphrase'),
     setupProgress: call('device:setupProgress'),
     setMeshPeers: call('device:setMeshPeers'),
+    optimizeRelays: call('device:optimizeRelays'),
     onMeshProgress: on('device:meshProgress')
   },
   forward: {

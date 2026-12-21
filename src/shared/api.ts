@@ -5,6 +5,7 @@ import type {
   ContainerInfo,
   ContainerStats,
   DiscoveryState,
+  EasyTierRelayOptimizeResult,
   ExecResult,
   HostConfig,
   ImageInfo,
@@ -225,6 +226,8 @@ export interface Api {
     }): Promise<string>
     /** 保存自定义 EasyTier 引导节点列表（留空恢复内置国内公共节点，随配置同步） */
     setMeshPeers(peers: string[]): Promise<void>
+    /** 免密码热优化本机与可达远端的 EasyTier 中继节点（热切掉高丢包/高延迟节点） */
+    optimizeRelays(opts?: { forceCycle?: boolean; syncRemote?: boolean }): Promise<EasyTierRelayOptimizeResult>
     onMeshProgress(cb: (p: MeshSetupProgress) => void): Unsubscribe
   }
   forward: {
