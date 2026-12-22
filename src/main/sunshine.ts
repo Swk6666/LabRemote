@@ -25,7 +25,14 @@ export async function sunshineRequest(
   const stream = await forwardOut(hostId, '127.0.0.1', port)
   const payload = body === undefined ? undefined : JSON.stringify(body)
   return new Promise<ApiResponse>((resolve, reject) => {
+    const agent = new https.Agent({ keepAlive: false })
+    agent.createConnection = () => tls.connect({ socket: stream, rejectUnauthorized: false })
     const cleanup = (): void => {
+      try {
+        agent.destroy()
+      } catch {
+        /* ignore */
+      }
       try {
         stream.destroy()
       } catch {
@@ -34,7 +41,7 @@ export async function sunshineRequest(
     }
     const req = https.request(
       {
-        agent: false,
+        agent,
         method,
         host: '127.0.0.1',
         port,
@@ -44,8 +51,7 @@ export async function sunshineRequest(
           Authorization: 'Basic ' + Buffer.from(`${sun.username}:${sun.password}`).toString('base64'),
           Connection: 'close',
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {})
-        },
-        createConnection: () => tls.connect({ socket: stream, rejectUnauthorized: false })
+        }
       },
       (res) => {
         const chunks: Buffer[] = []

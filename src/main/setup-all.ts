@@ -34,10 +34,13 @@ import {
   windowsSunshineCredsSnippet
 } from './device'
 import {
+  deriveEasyTierCredentials,
   deriveGroupKeyFromPassphrase,
+  easyTierConfigPath,
   emitSetupProgress,
   installAndStartService,
   isLocalEasyTierGroupMatched,
+  personalConfigPath,
   prepareEasyTier,
   windowsEasyTierServiceSnippet,
   writeLinuxEasyTierUnit
@@ -99,13 +102,59 @@ export function setupThisDevice(opts: OneClickSetupOptions = {}): Promise<OneCli
   return runningAll
 }
 
+async function readOptFile(p: string): Promise<string | null> {
+  try {
+    return await fs.readFile(p, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+async function restoreOptFile(p: string, content: string | null): Promise<void> {
+  if (content === null) await fs.unlink(p).catch(() => {})
+  else await fs.writeFile(p, content, { mode: 0o600 }).catch(() => {})
+}
+
+/** 切换或加入个人口令时，若在 EasyTier 重启生效前失败（如取消系统密码框），自动回滚 config.json 与磁盘 .toml 防止与运行中的进程失配 */
+async function withGroupKeyRollback<T>(
+  newKey: string,
+  applyNewKey: () => void,
+  changed: boolean,
+  fn: () => Promise<T>
+): Promise<T> {
+  const cur = store.getFull()
+  const prev = { groupKey: cur.groupKey, passphraseEnabled: cur.passphraseEnabled, updatedAt: cur.updatedAt }
+  const [prevPersonal, prevLegacy] = changed
+    ? await Promise.all([readOptFile(personalConfigPath()), readOptFile(easyTierConfigPath())])
+    : [null, null]
+  if (changed) applyNewKey()
+  try {
+    return await fn()
+  } catch (err) {
+    if (changed) {
+      const expectedNet = deriveEasyTierCredentials(newKey).networkName
+      const live = await getEasyTierStatus(true).catch(() => null)
+      if (live?.networkName !== expectedNet) {
+        store.restoreGroupKey(prev)
+        await Promise.all([restoreOptFile(personalConfigPath(), prevPersonal), restoreOptFile(easyTierConfigPath(), prevLegacy)])
+      }
+    }
+    throw err
+  }
+}
+
 /** 在现有老电脑上设置/更换个人设备组口令，并自动把 EasyTier 切换到口令派生的加密网络 */
 export async function setGroupPassphrase(opts: { passphrase: string; mode?: 'host' | 'client' }): Promise<OneClickSetupResult> {
   const newKey = deriveGroupKeyFromPassphrase(opts.passphrase)
   const os = localOs()
   const mode = opts.mode ?? (ownHost() ? 'host' : os === 'macos' ? 'client' : 'host')
-  store.setGroupKey(newKey, { bump: true, passphraseEnabled: true })
-  const res = await setupThisDevice({ mode, forceReconfigure: true })
+  const changed = store.getFull().groupKey !== newKey || !store.getFull().passphraseEnabled
+  const res = await withGroupKeyRollback(
+    newKey,
+    () => store.setGroupKey(newKey, { bump: true, passphraseEnabled: true }),
+    changed,
+    () => setupThisDevice({ mode, forceReconfigure: true })
+  )
   return {
     ...res,
     message: `已启用设备组口令，${res.message}。以后新电脑只需输入同一口令即可免邀请码一键加入`
@@ -116,15 +165,18 @@ export async function setGroupPassphrase(opts: { passphrase: string; mode?: 'hos
 export async function joinByPassphrase(opts: JoinPassphraseOptions): Promise<OneClickSetupResult> {
   const newKey = deriveGroupKeyFromPassphrase(opts.passphrase)
   const sameGroup = store.getFull().groupKey === newKey
-  if (!sameGroup) {
+  return withGroupKeyRollback(
+    newKey,
     // 若是全新电脑（hosts/keys 为空），updatedAt 保持 0，确保只拉取老电脑配置、绝不反向覆盖老配置
-    store.setGroupKey(newKey, { bump: false, passphraseEnabled: true })
-  }
-  return setupThisDevice({
-    ...opts,
-    forceReconfigure: true,
-    joinFromPeerFirst: !sameGroup
-  })
+    () => store.setGroupKey(newKey, { bump: false, passphraseEnabled: true }),
+    !sameGroup,
+    () =>
+      setupThisDevice({
+        ...opts,
+        forceReconfigure: true,
+        joinFromPeerFirst: !sameGroup
+      })
+  )
 }
 
 async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResult> {
@@ -335,7 +387,7 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
       if (status.running && status.ip) break
       await new Promise((r) => setTimeout(r, 500))
     }
-    status.groupMatched = isLocalEasyTierGroupMatched()
+    status.groupMatched = isLocalEasyTierGroupMatched(status.networkName)
     await ensureMeshSyncServer().catch(() => null)
 
     // 4.5 口令加入模式：优先从在线老电脑拉取设备组配置（拿到原有 SSH 密钥和主机列表），再执行授权与共享
@@ -343,7 +395,7 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
     if (opts.joinFromPeerFirst) {
       emitSetupProgress({ phase: 'sync', message: '已接入跨网网络，正在从在线的老电脑自动拉取密钥与设备列表…' })
       for (let i = 0; i < 16; i++) {
-        const mr = await syncMeshPeers().catch(() => ({ reached: 0, pulled: 0, pushed: 0 }))
+        const mr = await syncMeshPeers().catch(() => ({ reached: 0, pulled: 0, pushed: 0, foreign: 0, foreignPeers: [] as string[] }))
         if (mr.pulled > 0 || store.getFull().keys.length > 0) {
           pulledFromPeer = true
           break

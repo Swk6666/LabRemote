@@ -166,6 +166,8 @@ export interface SharedMeshStatus {
   running: boolean
   ip?: string
   hostname?: string
+  /** 当前运行中的共享 EasyTier 实际网络名（来自 easytier-cli node config） */
+  networkName?: string
   peers?: { ipv4: string; hostname: string; cost: string; latencyMs?: number }[]
 }
 
@@ -393,6 +395,8 @@ export interface LocalEasyTierStatus {
   running: boolean
   ip?: string
   hostname?: string
+  /** 当前运行中的个人 EasyTier 实际网络名（来自 easytier-cli node config） */
+  networkName?: string
   /** 当前本机 EasyTier 配置是否已使用「我的设备」统一派生网络（新电脑一键即可互通） */
   groupMatched?: boolean
   peers?: { ipv4: string; hostname: string; cost: string; latencyMs?: number }[]

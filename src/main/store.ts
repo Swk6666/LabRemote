@@ -284,6 +284,16 @@ class Store extends EventEmitter {
     this.commit({ bump: opts.bump !== false, reason: opts.bump === false ? 'join-passphrase' : 'local' })
   }
 
+  /** 切换口令或凭口令加入在系统提权前失败时，恢复修改前的设备组密钥与时间戳，避免配置与运行中的 EasyTier 进程失配 */
+  restoreGroupKey(prev: { groupKey?: string; passphraseEnabled?: boolean; updatedAt: number }): void {
+    if (prev.groupKey) this.config.groupKey = prev.groupKey
+    else delete this.config.groupKey
+    if (prev.passphraseEnabled !== undefined) this.config.passphraseEnabled = prev.passphraseEnabled
+    else delete this.config.passphraseEnabled
+    this.config.updatedAt = prev.updatedAt
+    this.commit({ bump: false, reason: 'join-passphrase' })
+  }
+
   setGlobalSnippets(snippets: Snippet[]): void {
     this.config.globalSnippets = snippets
     this.commit()

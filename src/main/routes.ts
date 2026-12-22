@@ -521,6 +521,8 @@ export interface LearnInfo {
   v6: IfAddr[]
   tailscale?: string
   easytier?: string
+  /** 远端多实例 EasyTier 的全部虚拟 IPv4（例如同时存在个人网 10.126.126.x 与共享网 10.126.<127..246>.x） */
+  easytiers?: string[]
 }
 
 /** 解析 `ip -o addr` 的输出 */
@@ -536,8 +538,9 @@ export function parseLearn(out: string): LearnInfo {
       .filter((m): m is RegExpExecArray => !!m)
       .map((m) => ({ iface: m[1].replace(/@.*$/, ''), address: m[2].toLowerCase(), flags: m[3] }))
   const ts = /(100\.\d{1,3}\.\d{1,3}\.\d{1,3})/.exec(tsPart.split('__LR_END__')[0])?.[1]
-  const et = /(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/.exec(etPart)?.[1]
-  return { v4: parse(v4Part), v6: parse(v6Part), tailscale: ts, easytier: et }
+  const easytiers = [...new Set([...etPart.matchAll(/(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})/g)].map((m) => m[1]))]
+  const et = easytiers.find((ip) => ip.startsWith('10.126.126.')) ?? easytiers[0]
+  return { v4: parse(v4Part), v6: parse(v6Part), tailscale: ts, easytier: et, easytiers: easytiers.length ? easytiers : undefined }
 }
 
 /**
@@ -565,8 +568,31 @@ function pickIpv6(info: LearnInfo, keep?: string): string | undefined {
   return (list.find((a) => /mngtmpaddr|permanent/.test(a.flags) || !/dynamic/.test(a.flags)) ?? list[0])?.address
 }
 
+/** 根据主机类型（个人设备 vs 共享公用机）从远端 EasyTier 虚拟 IP 列表里挑出匹配网段的地址，避免互相覆盖 */
+function pickEasyTierAddr(h: HostConfig, info: LearnInfo, prevAddr?: string, sharedSubnet?: number): string | undefined {
+  const all = [...new Set([...(info.easytiers ?? []), ...(info.easytier ? [info.easytier] : [])])]
+  if (h.sharedGroupId || h.isSharedHost) {
+    if (sharedSubnet !== undefined) {
+      const prefix = `10.126.${sharedSubnet}.`
+      return all.find((ip) => ip.startsWith(prefix)) ?? prevAddr
+    }
+    if (prevAddr) {
+      const m = /^(10\.126\.\d+\.)/.exec(prevAddr)
+      if (m && m[1] !== '10.126.126.') {
+        return all.find((ip) => ip.startsWith(m[1])) ?? prevAddr
+      }
+      return prevAddr
+    }
+    return all.find((ip) => /^10\.126\.(12[7-9]|1[3-9]\d|2[0-4]\d)\./.test(ip))
+  }
+  const personalIp = all.find((ip) => ip.startsWith('10.126.126.'))
+  if (personalIp) return personalIp
+  if (prevAddr?.startsWith('10.126.126.')) return prevAddr
+  return info.easytier ?? info.v4.find((a) => /^(easytier|et_)/i.test(a.iface))?.address
+}
+
 /** 根据读到的地址算出新的自动线路；返回 null 表示没有变化 */
-export function nextRoutes(h: HostConfig, info: LearnInfo): HostRoute[] | null {
+export function nextRoutes(h: HostConfig, info: LearnInfo, opts: { sharedSubnet?: number } = {}): HostRoute[] | null {
   const old = h.routes ?? []
   const manual = old.filter((r) => !r.auto)
   const prevOf = (kind: HostRoute['kind']): HostRoute | undefined => old.find((r) => r.auto && r.kind === kind)
@@ -575,10 +601,17 @@ export function nextRoutes(h: HostConfig, info: LearnInfo): HostRoute[] | null {
   const add = (kind: HostRoute['kind'], address: string | undefined): void => {
     if (!address || address === h.host || manual.some((m) => m.address === address)) return
     const prev = prevOf(kind)
-    learned.push({ id: `auto-${kind}`, kind, address, auto: true, learnedAt: prev?.address === address ? (prev.learnedAt ?? now) : now })
+    learned.push({
+      id: `auto-${kind}`,
+      kind,
+      address,
+      ...(prev?.label ? { label: prev.label } : {}),
+      auto: true,
+      learnedAt: prev?.address === address ? (prev.learnedAt ?? now) : now
+    })
   }
   add('ipv6', pickIpv6(info, prevOf('ipv6')?.address))
-  add('easytier', info.easytier ?? info.v4.find((a) => /^(easytier|et_)/i.test(a.iface))?.address)
+  add('easytier', pickEasyTierAddr(h, info, prevOf('easytier')?.address, opts.sharedSubnet))
   add('tailscale', info.tailscale ?? info.v4.find((a) => /^tailscale/i.test(a.iface) && inCgnat(a.address))?.address)
   add('zerotier', info.v4.find((a) => /^zt/i.test(a.iface))?.address)
   const autoOld = old.filter((r) => r.auto)
@@ -638,7 +671,8 @@ export async function learn(hostId: string): Promise<LearnInfo | null> {
     const info = parseLearn(r.stdout)
     const h = store.getHost(hostId)
     if (h.autoRoutes !== false) {
-      const next = nextRoutes(h, info)
+      const sharedSubnet = h.sharedGroupId ? store.getSharedGroup(h.sharedGroupId)?.subnet : undefined
+      const next = nextRoutes(h, info, { sharedSubnet })
       if (next) store.patchHost(hostId, { routes: next })
     }
     if (lanBroken(hostId)) {

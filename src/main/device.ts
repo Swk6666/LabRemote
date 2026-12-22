@@ -132,7 +132,10 @@ export async function localLearnInfo(): Promise<LearnInfo> {
   info ??= fromNodeInterfaces(networkInterfaces())
   info.tailscale ??= info.v4.find((a) => /^tailscale/i.test(a.iface) && inCgnat(a.address))?.address
   const et = await getEasyTierStatus().catch(() => undefined)
-  if (et?.running && et.ip) info.easytier = et.ip
+  if (et?.running) {
+    info.easytier = et.ip
+    info.easytiers = et.ip ? [et.ip] : undefined
+  }
   return info
 }
 
@@ -1094,7 +1097,7 @@ export async function info(): Promise<LocalDevice> {
     },
     moonlight: !!ml,
     tailscale,
-    easytier: easytier ? { ...easytier, groupMatched: isLocalEasyTierGroupMatched() } : undefined,
+    easytier: easytier ? { ...easytier, groupMatched: isLocalEasyTierGroupMatched(easytier.networkName) } : undefined,
     proxyTun,
     primary,
     addresses,

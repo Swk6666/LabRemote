@@ -242,11 +242,16 @@ export function personalConfigPath(): string {
   return join(easyTierNetworksDir(), 'personal.toml')
 }
 
-/** 判断本机现有的 EasyTier 配置是否已经属于当前「我的设备」派生网络（兼容新 networks/personal.toml 与旧 config.toml） */
-export function isLocalEasyTierGroupMatched(): boolean {
+/**
+ * 判断本机 EasyTier 是否已经运行在当前「我的设备」派生网络上：
+ * - 若传入运行中 easytier-core 返回的实时 networkName（来自 `easytier-cli node config`），直接与期望网络名比对（避免磁盘已改但服务未重启的误报）；
+ * - 否则回退读取磁盘上的 networks/personal.toml 与旧 config.toml。
+ */
+export function isLocalEasyTierGroupMatched(liveNetworkName?: string): boolean {
   const gk = store.getFull().groupKey
   if (!gk) return false
   const { networkName } = deriveEasyTierCredentials(gk)
+  if (liveNetworkName) return liveNetworkName === networkName
   for (const cfgPath of [personalConfigPath(), easyTierConfigPath()]) {
     if (!existsSync(cfgPath)) continue
     try {
@@ -590,8 +595,13 @@ export async function syncEasyTierNetworks(opts: {
     }
   }
 
-  const allSharedRunning = [...sharedMap.keys()].every((gid) => !!curStatus?.sharedMeshes?.find((m) => m.groupId === gid && m.running))
-  const personalOk = !personalKey || (!!curStatus?.ip && isLocalEasyTierGroupMatched())
+  const allSharedRunning = [...sharedMap.values()].every((sg) => {
+    const m = curStatus?.sharedMeshes?.find((x) => x.groupId === sg.id && x.running)
+    if (!m) return false
+    const expected = deriveSharedEasyTierCredentials(sg.groupKey).networkName
+    return !m.networkName || m.networkName === expected
+  })
+  const personalOk = !personalKey || (!!curStatus?.ip && isLocalEasyTierGroupMatched(curStatus.networkName))
   const alreadyOk = !changed && !!curStatus?.running && personalOk && allSharedRunning && wantFiles.size > 0
 
   return {
@@ -731,7 +741,7 @@ export async function applyEasyTierNetworks(opts: { includePersonal?: boolean; f
     }
     await new Promise((r) => setTimeout(r, 500))
   }
-  status.groupMatched = isLocalEasyTierGroupMatched()
+  status.groupMatched = isLocalEasyTierGroupMatched(status.networkName)
   return status
 }
 
@@ -788,7 +798,7 @@ async function doSetup(opts: MeshSetupOptions): Promise<{ status: LocalEasyTierS
       if (status.running && status.ip) break
       await new Promise((r) => setTimeout(r, 500))
     }
-    status.groupMatched = isLocalEasyTierGroupMatched()
+    status.groupMatched = isLocalEasyTierGroupMatched(status.networkName)
 
     // 第 5 步：Sunshine 自动安装（仅图形桌面且支持自动安装时）+ 账号初始化
     let sunshineInstalledNow = false

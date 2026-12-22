@@ -288,10 +288,11 @@ async function doSyncAll(): Promise<string> {
   let lastErr = ''
 
   // 先尝试 EasyTier 内网直连加密同步（即使 Mac 等控制端未开 SSH，也能直接和新电脑互通配置）
-  const meshRes = await syncMeshPeers().catch(() => ({ reached: 0, pulled: 0, pushed: 0 }))
+  const meshRes = await syncMeshPeers().catch(() => ({ reached: 0, pulled: 0, pushed: 0, foreign: 0, foreignPeers: [] as string[] }))
   reached += meshRes.reached
   pulled += meshRes.pulled
   pushed += meshRes.pushed
+  foreign += meshRes.foreign
 
   const list = peers()
   // 一台一台来：前面拉到的更新，后面的电脑就能直接收到
@@ -309,19 +310,23 @@ async function doSyncAll(): Promise<string> {
     }
   }
   const message =
-    !list.length && !reached
+    !list.length && !reached && !foreign
       ? '我的设备里还没有其他可同步的电脑'
-      : !reached
-        ? lastErr
-          ? `同步失败 ${lastErr}`
-          : '现在连不上我的其他电脑，连上后会自动同步'
-        : pulled
-          ? '已同步其他电脑的更新'
-          : pushed
-            ? `已把配置更新发到 ${pushed} 台电脑`
-            : foreign
-              ? `有 ${foreign} 台电脑的同步信箱属于别的设备组（它可能重新加入过），没有和它同步`
-              : `已是最新（${reached} 台电脑）`
+      : foreign && !pulled && !pushed && !reached
+        ? meshRes.foreignPeers.length
+          ? `发现跨网节点（${meshRes.foreignPeers.join('、')}）但设备组口令或密钥不一致（403），请在对端重新输入同一口令并应用配置`
+          : `有 ${foreign} 台电脑的同步信箱属于别的设备组（它可能重新加入过），没有和它同步`
+        : !reached
+          ? lastErr
+            ? `同步失败 ${lastErr}`
+            : '现在连不上我的其他电脑，连上后会自动同步'
+          : pulled
+            ? '已同步其他电脑的更新'
+            : pushed
+              ? `已把配置更新发到 ${pushed} 台电脑`
+              : foreign
+                ? `有 ${foreign} 台电脑的设备组密钥不一致，没有和它同步`
+                : `已是最新（${reached} 台电脑）`
   report(message, false)
   return message
 }

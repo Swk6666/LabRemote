@@ -223,35 +223,41 @@ function parseSingleNodeAndPeer(nodeOut: string, peerOut: string): {
   return { running: !!ip, ip, hostname, peers }
 }
 
-/** 纯解析函数：解析 `easytier-cli node` 和 `easytier-cli peer` 的单实例 / 多实例表格输出 */
-export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<LocalEasyTierStatus, 'installed'> {
+/** 纯解析函数：解析 `easytier-cli node`、`peer` 与可选 `node config` 的单实例 / 多实例输出 */
+export function parseEasyTierOutputs(nodeOut: string, peerOut: string, configOut = ''): Omit<LocalEasyTierStatus, 'installed'> {
   const nodeSecs = splitEasyTierSections(nodeOut)
   const peerSecs = splitEasyTierSections(peerOut)
+  const configSecs = configOut ? splitEasyTierSections(configOut) : new Map<string, string>()
   const names = new Set([...nodeSecs.keys(), ...peerSecs.keys()])
 
-  let personal: ReturnType<typeof parseSingleNodeAndPeer> | null = null
+  let personal: (ReturnType<typeof parseSingleNodeAndPeer> & { networkName?: string }) | null = null
   const sharedMeshes: SharedMeshStatus[] = []
   const peerByIp = new Map<string, NonNullable<LocalEasyTierStatus['peers']>[number]>()
 
   for (const name of names) {
     const parsed = parseSingleNodeAndPeer(nodeSecs.get(name) ?? '', peerSecs.get(name) ?? '')
+    const cfgText = configSecs.get(name) ?? (names.size === 1 ? configSecs.get('default') : undefined) ?? ''
+    const cfgInst = /^\s*instance_name\s*=\s*"([^"]+)"/m.exec(cfgText)?.[1]
+    const cfgNet = /^\s*network_name\s*=\s*"([^"]+)"/m.exec(cfgText)?.[1]
+    const effectiveName = name === 'default' && cfgInst ? cfgInst : name
     for (const p of parsed.peers) {
       const prev = peerByIp.get(p.ipv4)
       if (!prev || (p.latencyMs !== undefined && (prev.latencyMs === undefined || p.latencyMs < prev.latencyMs))) {
         peerByIp.set(p.ipv4, p)
       }
     }
-    if (name.startsWith('shared-')) {
+    if (effectiveName.startsWith('shared-')) {
       sharedMeshes.push({
-        groupId: name.slice('shared-'.length),
-        instanceName: name,
+        groupId: effectiveName.slice('shared-'.length),
+        instanceName: effectiveName,
         running: parsed.running,
         ip: parsed.ip,
         hostname: parsed.hostname,
+        networkName: cfgNet,
         peers: parsed.peers.length ? parsed.peers : undefined
       })
-    } else if (!personal || name === 'personal') {
-      personal = parsed
+    } else if (!personal || effectiveName === 'personal') {
+      personal = { ...parsed, networkName: cfgNet }
     }
   }
 
@@ -261,6 +267,7 @@ export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<Loc
     running,
     ip: personal?.ip,
     hostname: personal?.hostname,
+    networkName: personal?.networkName,
     peers: allPeers.length ? allPeers : undefined,
     sharedMeshes: sharedMeshes.length ? sharedMeshes : undefined
   }
@@ -297,8 +304,13 @@ export async function getEasyTierStatus(force = false): Promise<LocalEasyTierSta
       etCache = { at: Date.now(), status }
       return status
     }
-    const [n, pRes] = await Promise.all([run(cli, ['node'], 3000), run(cli, ['peer'], 3000)])
-    const parsed = n.code === 0 ? parseEasyTierOutputs(n.stdout, pRes.code === 0 ? pRes.stdout : '') : { running: false }
+    const [n, pRes, cfgRes] = await Promise.all([
+      run(cli, ['node'], 3000),
+      run(cli, ['peer'], 3000),
+      run(cli, ['node', 'config'], 3000)
+    ])
+    const parsed =
+      n.code === 0 ? parseEasyTierOutputs(n.stdout, pRes.code === 0 ? pRes.stdout : '', cfgRes.code === 0 ? cfgRes.stdout : '') : { running: false }
     const status: LocalEasyTierStatus = { installed: true, ...parsed }
     etCache = { at: Date.now(), status }
     return status

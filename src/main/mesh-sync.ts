@@ -202,7 +202,7 @@ export async function ensureMeshSyncServer(): Promise<string | null> {
   })
 }
 
-export type MeshPeerResult = 'pulled' | 'pushed' | 'same' | 'unreachable'
+export type MeshPeerResult = 'pulled' | 'pushed' | 'same' | 'foreign' | 'unreachable'
 
 /** 向指定 EasyTier 节点发起一次双向加密信箱同步 */
 export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<MeshPeerResult> {
@@ -250,8 +250,10 @@ export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<M
     req.end(body)
   })
 
-  if (!resp || resp.status !== 200) return 'unreachable'
-  if (!verifyMeshBody(groupKey, resp.auth, resp.body)) return 'unreachable'
+  if (!resp) return 'unreachable'
+  if (resp.status === 403) return 'foreign'
+  if (resp.status !== 200) return 'unreachable'
+  if (!verifyMeshBody(groupKey, resp.auth, resp.body)) return 'foreign'
   const box = parseMailbox(resp.body)
   if (!box) return resp.applied ? 'pushed' : 'same'
 
@@ -263,23 +265,34 @@ export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<M
       return 'pulled'
     }
   } catch {
-    return 'unreachable'
+    return 'foreign'
   }
   return resp.applied ? 'pushed' : 'same'
 }
 
 /** 仅扫描个人设备组（personal 实例）内的在线对端并同步配置，绝不触碰任何共享组节点 */
-export async function syncMeshPeers(): Promise<{ reached: number; pulled: number; pushed: number }> {
-  const out = { reached: 0, pulled: 0, pushed: 0 }
+export async function syncMeshPeers(): Promise<{ reached: number; pulled: number; pushed: number; foreign: number; foreignPeers: string[] }> {
+  const out = { reached: 0, pulled: 0, pushed: 0, foreign: 0, foreignPeers: [] as string[] }
   if (!store.getFull().groupKey) return out
   await ensureMeshSyncServer().catch(() => null)
   const personal = await getPersonalEasyTierPeers(true).catch(() => ({ ip: undefined, peers: [] }))
   if (!personal.ip || !personal.peers.length) return out
 
-  const ips = [...new Set(personal.peers.map((p) => p.ipv4).filter((ip) => !!ip && ip !== personal.ip))]
+  const labelByIp = new Map<string, string>()
+  for (const p of personal.peers) {
+    if (p.ipv4 && p.ipv4 !== personal.ip && !labelByIp.has(p.ipv4)) {
+      labelByIp.set(p.ipv4, p.hostname?.trim() || p.ipv4)
+    }
+  }
+  const ips = [...labelByIp.keys()]
   for (const ip of ips) {
     const r = await syncMeshPeer(ip).catch(() => 'unreachable' as MeshPeerResult)
     if (r === 'unreachable') continue
+    if (r === 'foreign') {
+      out.foreign++
+      out.foreignPeers.push(labelByIp.get(ip) || ip)
+      continue
+    }
     out.reached++
     if (r === 'pulled') out.pulled++
     else if (r === 'pushed') out.pushed++
