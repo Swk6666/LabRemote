@@ -9,9 +9,10 @@ import { StringDecoder } from 'node:string_decoder'
 import type { Readable } from 'node:stream'
 import type { MoonlightOptions, MoonlightStatus, StreamPatch } from '../shared/types'
 import { store } from './store'
-import { clearPendingPairings, submitPin } from './sunshine'
+import { clearPendingPairings, closeSunshineApp, submitPin } from './sunshine'
 import { exec, execScript } from './ssh'
-import { activeRoute, ensureFresh, streamAddress } from './routes'
+import { activeRoute, ensureFresh, invalidateSunshineBusyCache, streamAddress } from './routes'
+import { sunshineInspect } from './tcp'
 import * as quality from './quality'
 
 export const moonlightEvents = new EventEmitter()
@@ -252,8 +253,18 @@ export function displayModeFor(mode: MoonlightOptions['displayMode']): Moonlight
   return process.platform === 'darwin' && mode === 'fullscreen' ? 'borderless' : mode
 }
 
+/** 用户是否在 extraArgs 中显式指定了 --quit-after 或 --no-quit-after */
+export function hasExplicitQuitOption(extraArgs?: string): boolean {
+  return /(?:^|\s)--(?:no-)?quit-after(?:\s|$)/.test(extraArgs ?? '')
+}
+
+/** 用户是否显式禁用了退出后结束远程应用（--no-quit-after） */
+export function hasNoQuitAfter(extraArgs?: string): boolean {
+  return /(?:^|\s)--no-quit-after(?:\s|$)/.test(extraArgs ?? '')
+}
+
 /** 主机设置里的串流参数（不含地址和应用名） */
-function optionArgs(o: MoonlightOptions): string[] {
+export function optionArgs(o: MoonlightOptions): string[] {
   const args: string[] = []
   if (o.resolution) args.push('--resolution', o.resolution)
   if (o.fps) args.push('--fps', String(o.fps))
@@ -261,6 +272,9 @@ function optionArgs(o: MoonlightOptions): string[] {
   const mode = displayModeFor(o.displayMode)
   if (mode) args.push('--display-mode', mode)
   if (o.absoluteMouse !== undefined) args.push(o.absoluteMouse ? '--absolute-mouse' : '--no-absolute-mouse')
+  // 默认开启 --quit-after：关闭 Moonlight 窗口时同步通知 Sunshine 结束 Desktop 挂起会话（不会关闭远端桌面里的任何软件），
+  // 避免 Sunshine 一直停留在 SUNSHINE_SERVER_BUSY 误报「桌面正被占用」
+  if (!hasExplicitQuitOption(o.extraArgs)) args.push('--quit-after')
   if (o.extraArgs?.trim()) args.push(...o.extraArgs.trim().split(/\s+/))
   return args
 }
@@ -269,6 +283,7 @@ function optionArgs(o: MoonlightOptions): string[] {
 interface StreamSession {
   hostId: string
   app: string
+  target: string
   child: ChildProcess
   /** 当前这个 Moonlight 进程启动的时间 */
   startedAt: number
@@ -394,7 +409,7 @@ async function launch(hostId: string, app: string, restarted = false): Promise<S
   }
   // 之后的错误（例如结束进程失败）不影响什么，但不能没人接
   child.on('error', () => {})
-  const s: StreamSession = { hostId, app, child, startedAt: Date.now(), restarted, flatpak: basename(cmd) === 'flatpak', out }
+  const s: StreamSession = { hostId, app, target, child, startedAt: Date.now(), restarted, flatpak: basename(cmd) === 'flatpak', out }
   sessions.set(hostId, s)
   child.on('exit', (code) => void onExit(s, code))
   child.unref()
@@ -433,8 +448,48 @@ async function onExit(s: StreamSession, code: number | null): Promise<void> {
   // 很快就退出且返回码非 0，通常是没配对或连不上（自己断开的不算）
   const failed = !s.stopping && code !== 0 && Date.now() - s.startedAt < 8000
   if (failed) pairedHosts.delete(s.hostId)
+  invalidateSunshineBusyCache(s.hostId)
   moonlightEvents.emit('state', { hostId: s.hostId, running: false, code, error: failed ? s.out.lines.slice(-15).join('\n') : undefined })
   moonlightEvents.emit('ended', { hostId: s.hostId, neverConnected: failed && !s.restarted } satisfies StreamEnded)
+  if (!failed) {
+    void cleanupSuspendedSession(s.hostId, s.target)
+  }
+}
+
+/**
+ * 兜底清理 Sunshine 挂起会话：
+ * 当通过悬浮球「断开」（SIGTERM）或 Moonlight 未完成 --quit-after /cancel 退出时，
+ * Sunshine 仍可能把 Desktop 留在挂起态（SUNSHINE_SERVER_BUSY），这里主动补发一次 quit。
+ */
+async function cleanupSuspendedSession(hostId: string, target: string): Promise<void> {
+  let h: ReturnType<typeof store.getHost>
+  try {
+    h = store.getHost(hostId)
+  } catch {
+    return
+  }
+  if (hasNoQuitAfter(h.moonlight.extraArgs)) return
+  await sleep(350)
+  // 如果用户很快又重新发起了串流，不要去关闭新会话
+  if (sessions.has(hostId) || starting.has(hostId)) return
+  const cleanHost = target.replace(/^\[(.*)\]$/, '$1')
+  const before = await sunshineInspect(cleanHost, 47989, 2000).catch(() => null)
+  if (!before?.busy) {
+    invalidateSunshineBusyCache(hostId)
+    return
+  }
+  try {
+    const [cmd, ...prefix] = await requireMoonlight()
+    await run(cmd, [...prefix, 'quit', target], 8000)
+  } catch {
+    /* 下面尝试 Sunshine Web API 兜底 */
+  }
+  if (sessions.has(hostId) || starting.has(hostId)) return
+  const after = await sunshineInspect(cleanHost, 47989, 2000).catch(() => null)
+  if (after?.busy && h.sunshine.username && h.sunshine.password) {
+    await closeSunshineApp(hostId).catch(() => false)
+  }
+  invalidateSunshineBusyCache(hostId)
 }
 
 /** 开始远程桌面（不阻塞，Moonlight 自己开窗口）；返回给界面显示的提示 */

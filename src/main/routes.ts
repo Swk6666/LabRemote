@@ -13,7 +13,7 @@
 import { EventEmitter } from 'node:events'
 import type { HostConfig, HostRoute, ProbeResult, RouteKind, RouteStatus } from '../shared/types'
 import { store } from './store'
-import { icmpPing, sshProbe, sunshineInspect } from './tcp'
+import { icmpPing, sshProbe, sunshineInspect, sunshineStreamUdpPorts, type SunshineInspectResult } from './tcp'
 import { activeSharedTarget, exec, setRoutePlanner, sshEvents, type ConnectTarget } from './ssh'
 import { adoptIp, isIPv4, ipToInt, keyscan, lanIdentity, observe } from './discovery'
 import { getEasyTierStatus, getTailscaleOverviewFor } from './network-helper'
@@ -72,6 +72,78 @@ interface HostState {
 }
 const hostStates = new Map<string, HostState>()
 const lastProbeResults = new Map<string, ProbeResult>()
+
+/** Sunshine 真实串流校验注入（避免循环依赖 moonlight / shared-mesh / mesh-sync） */
+export interface SunshineLiveChecker {
+  isOwnStream?: (hostId: string) => boolean
+  queryShared?: (h: HostConfig) => Promise<boolean | null>
+  queryMesh?: (ip: string) => Promise<{ running: boolean; streaming: boolean; suspended: boolean } | null>
+}
+let liveChecker: SunshineLiveChecker = {}
+
+export function setSunshineLiveChecker(c: SunshineLiveChecker): void {
+  liveChecker = { ...liveChecker, ...c }
+}
+
+const SUNSHINE_LIVE_CACHE_MS = 10_000
+const sunshineLiveCache = new Map<string, { busy: boolean; at: number }>()
+
+export function invalidateSunshineBusyCache(hostId?: string): void {
+  if (hostId) sunshineLiveCache.delete(hostId)
+  else sunshineLiveCache.clear()
+}
+
+/**
+ * 核实 Sunshine `/serverinfo` 返回 BUSY 时，是否真的有人正在实时串流：
+ * 1. 本机自己正在串流该主机 → 不算「被他人占用」（返回 false，界面由 streamingHosts 显示「串流中」）；
+ * 2. 优先走公用机 47996 / 个人组 47995 鉴权接口直接读远端内核活跃 UDP 串流端口（零 SSH 开销）；
+ * 3. 若已有活跃的已认证 SSH 共享连接且远端是 Linux，复用该通道查 /proc/net/udp(6)（绝不新开 SSH 连接）；
+ * 4. 上述核验均不可用时回退为 `/serverinfo` 的原始判定。
+ */
+async function resolveSunshineBusy(
+  h: HostConfig,
+  active: RouteStatus | null,
+  sunInfo: SunshineInspectResult | null,
+  force = false
+): Promise<boolean> {
+  if (!sunInfo || !sunInfo.busy) {
+    sunshineLiveCache.delete(h.id)
+    return false
+  }
+  if (liveChecker.isOwnStream?.(h.id)) return false
+
+  const cached = !force ? sunshineLiveCache.get(h.id) : undefined
+  if (cached && Date.now() - cached.at < SUNSHINE_LIVE_CACHE_MS) return cached.busy
+
+  let verified: boolean | null = null
+  if (h.sharedGroupId && liveChecker.queryShared) {
+    verified = await liveChecker.queryShared(h).catch(() => null)
+  }
+  if (verified === null && !h.sharedGroupId && liveChecker.queryMesh) {
+    const etIp =
+      (active?.kind === 'easytier' ? active.address : undefined) ??
+      h.routes?.find((r) => r.kind === 'easytier')?.address?.trim()
+    if (etIp) {
+      const m = await liveChecker.queryMesh(etIp).catch(() => null)
+      if (m) verified = m.streaming
+    }
+  }
+  if (verified === null && h.os === 'linux' && activeSharedTarget(h.id)) {
+    const hexRe = sunshineStreamUdpPorts(sunInfo.externalPort ?? 47989)
+      .map((p) => p.toString(16).toUpperCase().padStart(4, '0'))
+      .join('|')
+    const cmd = `if [ -r /proc/net/udp ] || [ -r /proc/net/udp6 ]; then awk 'FNR>1 {split($2,a,":"); if (toupper(a[2]) ~ /^(${hexRe})$/) found=1} END {print found ? "BUSY" : "IDLE"}' /proc/net/udp /proc/net/udp6 2>/dev/null; fi`
+    const out = await exec(h.id, cmd, { timeoutMs: 2000 }).catch(() => null)
+    const token = out?.stdout?.trim()
+    if (token === 'BUSY') verified = true
+    else if (token === 'IDLE') verified = false
+  }
+  if (verified !== null) {
+    sunshineLiveCache.set(h.id, { busy: verified, at: Date.now() })
+    return verified
+  }
+  return sunInfo.busy
+}
 
 /** 备用线路的身份确认缓存：key 里带上期望的指纹，重置指纹后自动作废 */
 const identities = new Map<string, { identity: 'ok' | 'mismatch'; at: number; reachable: boolean }>()
@@ -280,7 +352,7 @@ async function refreshLiveCached(hostId: string, cached: ProbeResult): Promise<P
       const sunRes = await sunshineInspect(target, 47989, 1500).catch(() => null)
       if (sunRes) {
         sunLat = sunRes.latency
-        sunBusy = sunRes.busy
+        sunBusy = await resolveSunshineBusy(h, nextActive, sunRes, false)
       }
     }
   }
@@ -344,7 +416,7 @@ export async function probe(hostId: string, opts: { force?: boolean; depth?: num
     tsRoute ? getTailscaleOverviewFor(tsRoute.address).catch(() => undefined) : Promise.resolve(undefined)
   ])
   r.sunshine = sunInfo ? sunInfo.latency : null
-  r.sunshineBusy = sunInfo ? sunInfo.busy : false
+  r.sunshineBusy = await resolveSunshineBusy(h, active, sunInfo, force)
   if (tsOverview) r.tailscale = tsOverview
   lastProbeResults.set(hostId, r)
   // 主地址不通、但别的线路能连上：读一下服务器现在的地址（IP 变了的话就地更新，不用扫描网段）

@@ -137,3 +137,11 @@ export async function listSunshineClients(hostId: string): Promise<{ name: strin
   const j = r.json as { named_certs?: { name: string; uuid: string }[] } | undefined
   return j?.named_certs ?? []
 }
+
+/** 通过 Sunshine Web API 结束当前挂起或运行中的应用会话（清理残留 SUNSHINE_SERVER_BUSY 状态） */
+export async function closeSunshineApp(hostId: string): Promise<boolean> {
+  const r = await sunshineRequest(hostId, 'POST', '/api/apps/close', {}, 8000)
+  if (r.status === 401) return false
+  const j = r.json as { status?: unknown } | undefined
+  return r.status < 400 && (j?.status === undefined || isTrue(j.status))
+}

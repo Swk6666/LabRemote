@@ -19,6 +19,8 @@ export interface AppState {
   config: PublicConfig
   settings: LocalSettings
   probes: Record<string, ProbeResult>
+  /** 本机当前正在 Moonlight 串流中的主机 ID */
+  streamingHosts: Record<string, boolean>
   /** 每台主机最近一次「查找新 IP」的状态 */
   discovery: Record<string, DiscoveryState>
   forwards: ActiveForward[]

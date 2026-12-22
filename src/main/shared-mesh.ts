@@ -37,7 +37,7 @@ import {
 } from './device'
 import { generateKey } from './keys'
 import { deployPublicKey } from './ssh'
-import { sunshineInspect, tcpProbe } from './tcp'
+import { inspectLocalSunshine, tcpProbe } from './tcp'
 import { probe as probeHost } from './routes'
 
 export const SHARED_CARD_PORT = 47996
@@ -80,7 +80,7 @@ async function buildLocalSharedCard(srv: SharedHostServerFull, sharedIp: string)
     localLearnInfo().catch(() => ({ v4: [], v6: [] })),
     tcpProbe('127.0.0.1', port, 1200),
     sunshineInstalled().catch(() => false),
-    srv.shareDesktop ? sunshineInspect('127.0.0.1', 47989, 1200).catch(() => null) : Promise.resolve(null)
+    srv.shareDesktop ? inspectLocalSunshine(47989, 1200).catch(() => null) : Promise.resolve(null)
   ])
   const hk = sshUp !== null ? await localHostKey(port).catch(() => null) : null
   const lanIp = pickPrimary(learn)
@@ -101,7 +101,7 @@ async function buildLocalSharedCard(srv: SharedHostServerFull, sharedIp: string)
     ipv6,
     sunshineInstalled: srv.shareDesktop && (sunInst || sunInfo !== null),
     sunshineRunning: srv.shareDesktop && sunInfo !== null,
-    sunshineBusy: srv.shareDesktop && !!sunInfo?.busy,
+    sunshineBusy: srv.shareDesktop && !!sunInfo?.streaming,
     updatedAt: Date.now()
   }
 }
@@ -203,7 +203,12 @@ export async function ensureSharedCardServer(): Promise<string | null> {
 
 // ---------- 客户端扫描共享组内公用服务器名片 ----------
 
-export async function fetchSharedCard(ip: string, group: Pick<SharedGroupFull, 'id' | 'groupKey'>, port = SHARED_CARD_PORT): Promise<SharedHostCard | null> {
+export async function fetchSharedCard(
+  ip: string,
+  group: Pick<SharedGroupFull, 'id' | 'groupKey'>,
+  port = SHARED_CARD_PORT,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<SharedHostCard | null> {
   const reqAuth = signSharedCardHeader(group.groupKey, `GET:/card:${group.id}`)
   const resp = await new Promise<{ status: number; auth?: string; body: string } | null>((resolve) => {
     const req = http.request(
@@ -230,7 +235,7 @@ export async function fetchSharedCard(ip: string, group: Pick<SharedGroupFull, '
         })
       }
     )
-    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
+    req.setTimeout(timeoutMs, () => {
       req.destroy()
       resolve(null)
     })
@@ -246,6 +251,17 @@ export async function fetchSharedCard(ip: string, group: Pick<SharedGroupFull, '
   } catch {
     return null
   }
+}
+
+/** 经共享公用机 47996 只读名片接口核实其 Sunshine 当前是否真的在实时串流（避免挂起会话误报） */
+export async function querySharedHostSunshineBusy(host: HostConfig): Promise<boolean | null> {
+  if (!host.sharedGroupId) return null
+  const group = store.getSharedGroups().find((g) => g.id === host.sharedGroupId)
+  if (!group) return null
+  const sharedIp = host.routes?.find((r) => r.kind === 'easytier')?.address?.trim() || host.host?.trim()
+  if (!sharedIp) return null
+  const card = await fetchSharedCard(sharedIp, group, SHARED_CARD_PORT, 1500).catch(() => null)
+  return card ? !!card.sunshineBusy : null
 }
 
 /** 根据共享公用机最新名片，静默更新本机已接入主机的校园网 IP / 共享网线路 / 主机指纹（绝不触碰用户自己的密钥、用户名与容器端口） */

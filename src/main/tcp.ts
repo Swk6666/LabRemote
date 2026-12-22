@@ -6,6 +6,7 @@
 // 误判成「1 ms 在线」，导致不切 Tailscale、Moonlight 连错地址。
 // 因此 SSH 端口必须收到对端真实发来的「SSH-」握手头、Sunshine 端口必须收到「HTTP/」响应头才算通。
 import { execFile } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
 import net from 'node:net'
 
 /** 单包 ICMP Ping 测实时网络 RTT（毫秒）：绝不触碰 22 端口，零 OpenSSH 限流风险；失败返回 null */
@@ -126,22 +127,114 @@ export function sshProbe(host: string, port: number, timeoutMs = 2500, opts: Ssh
 
 export interface SunshineInspectResult {
   latency: number
-  /** 当前是否已有客户端正在串流（基于 Sunshine /serverinfo 返回的 SUNSHINE_SERVER_BUSY / currentgame） */
+  /** Sunshine /serverinfo 报告的 BUSY / currentgame!=0（包含正在串流与断开后挂起两种情况） */
   busy: boolean
+  /** /serverinfo 中声明的 Sunshine HTTP 基础端口（默认 47989，用于推算 UDP 串流端口） */
+  externalPort?: number
 }
 
-/** 纯解析函数：从 Sunshine HTTP /serverinfo 响应体判断桌面是否正被占用 */
-export function parseSunshineServerInfo(httpText: string): { ok: boolean; busy: boolean } {
+export interface LocalSunshineStatus {
+  latency: number
+  /** 当前确实有客户端正在实时串流（排除断开后残留的挂起会话假阳性） */
+  streaming: boolean
+  /** /serverinfo 仍有挂起会话，但当前并无客户端在实时串流 */
+  suspended: boolean
+}
+
+/** 纯解析函数：从 Sunshine HTTP /serverinfo 响应体判断桌面状态与基础端口 */
+export function parseSunshineServerInfo(httpText: string): { ok: boolean; busy: boolean; externalPort?: number } {
   if (!httpText.startsWith('HTTP/')) return { ok: false, busy: false }
   const stateBusy = /<state>\s*SUNSHINE_SERVER_BUSY\s*<\/state>/i.test(httpText)
   const gameMatch = /<currentgame>\s*([^<\s]+)\s*<\/currentgame>/i.exec(httpText)
   const gameBusy = !!(gameMatch && gameMatch[1] !== '0')
-  return { ok: true, busy: stateBusy || gameBusy }
+  const portMatch = /<ExternalPort>\s*(\d+)\s*<\/ExternalPort>/i.exec(httpText)
+  const extPort = portMatch ? Number.parseInt(portMatch[1], 10) : undefined
+  return {
+    ok: true,
+    busy: stateBusy || gameBusy,
+    externalPort: extPort && extPort > 0 && extPort < 65536 ? extPort : undefined
+  }
+}
+
+/**
+ * Sunshine 实时串流广播期间动态绑定的 UDP 端口（视频 +9 / 控制 +10 / 音频 +11）。
+ * 依据 Sunshine stream.cpp 的 broadcast_ctx_t 生命周期：仅在 CLIENT CONNECTED 后绑定，
+ * CLIENT DISCONNECTED 后立即释放；即使挂起应用未退出（/serverinfo 仍为 BUSY），这三个 UDP 端口也已关闭。
+ */
+export function sunshineStreamUdpPorts(basePort = 47989): number[] {
+  const base = Number.isInteger(basePort) && basePort > 0 && basePort <= 65500 ? basePort : 47989
+  return [base + 9, base + 10, base + 11]
+}
+
+/** 解析 Linux /proc/net/udp 或 /proc/net/udp6，检查本地地址是否绑定了目标 UDP 端口 */
+export function hasProcNetUdpPort(content: string, ports: number[]): boolean {
+  if (!content || !ports.length) return false
+  const want = new Set(ports)
+  const lines = content.split(/\r?\n/)
+  for (let i = 1; i < lines.length; i++) {
+    const parts = lines[i].trim().split(/\s+/)
+    if (parts.length < 2) continue
+    const localAddr = parts[1]
+    const colon = localAddr.lastIndexOf(':')
+    if (colon <= 0) continue
+    const port = Number.parseInt(localAddr.slice(colon + 1), 16)
+    if (want.has(port)) return true
+  }
+  return false
+}
+
+/** 解析 macOS (netstat -an -p udp) 或 Windows (netstat -ano -p UDP) 输出，检查本地地址是否绑定了目标 UDP 端口 */
+export function hasNetstatUdpPort(stdout: string, ports: number[], platform: NodeJS.Platform = process.platform): boolean {
+  if (!stdout || !ports.length) return false
+  const want = new Set(ports)
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!/^udp/i.test(line)) continue
+    const parts = line.split(/\s+/)
+    const localAddr = platform === 'win32' ? parts[1] : parts[3]
+    if (!localAddr) continue
+    const sep = platform === 'win32' ? localAddr.lastIndexOf(':') : localAddr.lastIndexOf('.')
+    if (sep <= 0) continue
+    const port = Number.parseInt(localAddr.slice(sep + 1), 10)
+    if (want.has(port)) return true
+  }
+  return false
+}
+
+/** 检查本机 Sunshine 当前是否真的有活跃 UDP 串流会话（返回 null 表示当前环境无法检测） */
+export async function isLocalSunshineStreaming(basePort = 47989): Promise<boolean | null> {
+  const ports = sunshineStreamUdpPorts(basePort)
+  if (process.platform === 'linux') {
+    const [udp4, udp6] = await Promise.all([
+      readFile('/proc/net/udp', 'utf8').catch(() => null),
+      readFile('/proc/net/udp6', 'utf8').catch(() => null)
+    ])
+    if (udp4 === null && udp6 === null) return null
+    return (udp4 !== null && hasProcNetUdpPort(udp4, ports)) || (udp6 !== null && hasProcNetUdpPort(udp6, ports))
+  }
+  const cmd = 'netstat'
+  const args = process.platform === 'win32' ? ['-ano', '-p', 'UDP'] : ['-an', '-p', 'udp']
+  return new Promise((resolve) => {
+    execFile(cmd, args, { timeout: 1500, windowsHide: true }, (err, stdout) => {
+      if (err || !stdout) return resolve(null)
+      resolve(hasNetstatUdpPort(stdout, ports, process.platform))
+    })
+  })
+}
+
+/** 检测本机 Sunshine 运行状态与真实占用情况（结合 /serverinfo 与内核活跃 UDP 串流端口，消除挂起会话假阳性） */
+export async function inspectLocalSunshine(port = 47989, timeoutMs = 1200): Promise<LocalSunshineStatus | null> {
+  const info = await sunshineInspect('127.0.0.1', port, timeoutMs).catch(() => null)
+  if (!info) return null
+  if (!info.busy) return { latency: info.latency, streaming: false, suspended: false }
+  const active = await isLocalSunshineStreaming(info.externalPort ?? port).catch(() => null)
+  if (active === false) return { latency: info.latency, streaming: false, suspended: true }
+  return { latency: info.latency, streaming: true, suspended: false }
 }
 
 /**
  * Sunshine HTTP 端口探测（默认 47989）：发一个轻量的 GET /serverinfo，收到 HTTP/ 响应头才算连通，
- * 并顺手解析 <state>SUNSHINE_SERVER_BUSY</state> / <currentgame> 判断远程桌面是否正被他人占用（零密码开销）。
+ * 并顺手解析 <state>SUNSHINE_SERVER_BUSY</state> / <currentgame>（零密码开销）。
  */
 export function sunshineInspect(host: string, port = 47989, timeoutMs = 2500): Promise<SunshineInspectResult | null> {
   return new Promise((resolve) => {
@@ -153,7 +246,8 @@ export function sunshineInspect(host: string, port = 47989, timeoutMs = 2500): P
     const sock = net.connect({ host, port })
     const timer = setTimeout(() => {
       if (firstByteMs !== null && buf.startsWith('HTTP/')) {
-        done({ latency: firstByteMs, busy: parseSunshineServerInfo(buf).busy })
+        const parsed = parseSunshineServerInfo(buf)
+        done({ latency: firstByteMs, busy: parsed.busy, externalPort: parsed.externalPort })
       } else {
         done(null)
       }
@@ -174,16 +268,16 @@ export function sunshineInspect(host: string, port = 47989, timeoutMs = 2500): P
       if (buf.length >= 16 && !buf.startsWith('HTTP/')) return done(null)
       if (/<\/root>/i.test(buf) || buf.length > 8192) {
         const parsed = parseSunshineServerInfo(buf)
-        return done(parsed.ok ? { latency: firstByteMs, busy: parsed.busy } : null)
+        return done(parsed.ok ? { latency: firstByteMs, busy: parsed.busy, externalPort: parsed.externalPort } : null)
       }
     })
     sock.once('end', () => {
       const parsed = parseSunshineServerInfo(buf)
-      done(parsed.ok && firstByteMs !== null ? { latency: firstByteMs, busy: parsed.busy } : null)
+      done(parsed.ok && firstByteMs !== null ? { latency: firstByteMs, busy: parsed.busy, externalPort: parsed.externalPort } : null)
     })
     sock.once('close', () => {
       const parsed = parseSunshineServerInfo(buf)
-      done(parsed.ok && firstByteMs !== null ? { latency: firstByteMs, busy: parsed.busy } : null)
+      done(parsed.ok && firstByteMs !== null ? { latency: firstByteMs, busy: parsed.busy, externalPort: parsed.externalPort } : null)
     })
     sock.once('error', () => done(null))
   })

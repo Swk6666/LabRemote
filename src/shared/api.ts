@@ -273,6 +273,8 @@ export interface Api {
   }
   moonlight: {
     status(): Promise<MoonlightStatus>
+    /** 当前本机正在串流的主机 ID 列表 */
+    active(): Promise<string[]>
     /** 开始远程桌面；返回提示（已经打开了的话不会再开一个） */
     stream(hostId: string, app?: string): Promise<string>
     pair(hostId: string): Promise<{ ok: boolean; manualPin?: string; message: string }>

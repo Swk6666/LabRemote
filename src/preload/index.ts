@@ -160,6 +160,7 @@ const api: Api = {
   },
   moonlight: {
     status: call('moonlight:status'),
+    active: call('moonlight:active'),
     stream: call('moonlight:stream'),
     pair: call('moonlight:pair'),
     listApps: call('moonlight:listApps'),

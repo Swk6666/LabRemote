@@ -515,11 +515,11 @@ function GpuCard({ stats }: { stats: SystemStats }) {
 
 function MoonlightCard({ host }: { host: HostConfig }) {
   const { toast, confirm } = useUi()
-  const { probes } = useApp()
+  const { probes, streamingHosts } = useApp()
   const [ml, setMl] = useState<MoonlightStatus | null>(null)
   const [apps, setApps] = useState<string[]>([])
   const [app, setApp] = useState(host.moonlight.app || 'Desktop')
-  const [running, setRunning] = useState(false)
+  const running = !!streamingHosts[host.id]
   const [lastError, setLastError] = useState<string | null>(null)
   const [pin, setPin] = useState<string | null>(null)
   const sunshineUp = probes[host.id]?.sunshine != null
@@ -530,7 +530,6 @@ function MoonlightCard({ host }: { host: HostConfig }) {
     void api.moonlight.status().then(setMl)
     const off1 = api.moonlight.onState((s: MoonlightState) => {
       if (s.hostId !== host.id) return
-      setRunning(s.running)
       if (s.error) setLastError(s.error)
     })
     const off2 = api.moonlight.onPaired((s) => {

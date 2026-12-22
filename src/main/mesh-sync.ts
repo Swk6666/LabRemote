@@ -10,6 +10,7 @@ import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { store } from './store'
 import { getEasyTierStatus, getPersonalEasyTierPeers } from './network-helper'
 import { openMailbox, parseMailbox, sealMailbox } from './peersync'
+import { inspectLocalSunshine } from './tcp'
 
 export const MESH_SYNC_PORT = 47995
 const MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -76,14 +77,34 @@ function readReqBody(req: http.IncomingMessage): Promise<string> {
 
 export function createMeshSyncHttpServer(onPulled?: (device: string) => void): http.Server {
   return http.createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/mailbox') {
-      res.writeHead(404)
-      res.end()
-      return
-    }
     const groupKey = store.getFull().groupKey
     if (!groupKey) {
       res.writeHead(403)
+      res.end()
+      return
+    }
+    if (req.method === 'GET' && req.url === '/sunshine-status') {
+      const authHeader = typeof req.headers['x-labremote-auth'] === 'string' ? req.headers['x-labremote-auth'] : undefined
+      if (!verifyMeshBody(groupKey, authHeader, 'GET:/sunshine-status')) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      const info = await inspectLocalSunshine(47989, 1200).catch(() => null)
+      const reply = JSON.stringify({
+        running: info !== null,
+        streaming: !!info?.streaming,
+        suspended: !!info?.suspended
+      })
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'X-LabRemote-Auth': signMeshBody(groupKey, reply)
+      })
+      res.end(reply)
+      return
+    }
+    if (req.method !== 'POST' || req.url !== '/mailbox') {
+      res.writeHead(404)
       res.end()
       return
     }
@@ -264,4 +285,60 @@ export async function syncMeshPeers(): Promise<{ reached: number; pulled: number
     else if (r === 'pushed') out.pushed++
   }
   return out
+}
+
+/** 查询个人设备组对端（47995）本机 Sunshine 的实时串流状态（HMAC 鉴权，零密码、区分活跃串流与断开后挂起会话） */
+export async function queryMeshSunshineStatus(
+  ip: string,
+  port = MESH_SYNC_PORT,
+  timeoutMs = 1500
+): Promise<{ running: boolean; streaming: boolean; suspended: boolean } | null> {
+  const groupKey = store.getFull().groupKey
+  if (!groupKey || !ip) return null
+  const auth = signMeshBody(groupKey, 'GET:/sunshine-status')
+  const resp = await new Promise<{ status: number; auth?: string; body: string } | null>((resolve) => {
+    const req = http.request(
+      {
+        host: ip,
+        port,
+        path: '/sunshine-status',
+        method: 'GET',
+        headers: { 'X-LabRemote-Auth': auth }
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        let size = 0
+        res.on('data', (c: Buffer) => {
+          size += c.length
+          if (size <= 16 * 1024) chunks.push(c)
+        })
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            auth: typeof res.headers['x-labremote-auth'] === 'string' ? res.headers['x-labremote-auth'] : undefined,
+            body: Buffer.concat(chunks).toString('utf8')
+          })
+        })
+      }
+    )
+    req.setTimeout(timeoutMs, () => {
+      req.destroy()
+      resolve(null)
+    })
+    req.on('error', () => resolve(null))
+    req.end()
+  })
+  if (!resp || resp.status !== 200) return null
+  if (!verifyMeshBody(groupKey, resp.auth, resp.body)) return null
+  try {
+    const parsed = JSON.parse(resp.body) as { running?: unknown; streaming?: unknown; suspended?: unknown }
+    if (typeof parsed?.streaming !== 'boolean') return null
+    return {
+      running: Boolean(parsed.running),
+      streaming: parsed.streaming,
+      suspended: Boolean(parsed.suspended)
+    }
+  } catch {
+    return null
+  }
 }

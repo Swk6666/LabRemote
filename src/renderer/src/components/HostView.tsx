@@ -25,14 +25,15 @@ const SUBS: [Sub, string, string][] = [
 ]
 
 export function HostView({ host }: { host: HostConfig }) {
-  const { probes, discovery, openTerminal, editHost } = useApp()
+  const { probes, streamingHosts, discovery, openTerminal, editHost } = useApp()
   const { toast, confirm } = useUi()
   const installer = useMoonlightInstall()
   const [sub, setSub] = useState<Sub>('overview')
+  const ownStreaming = !!streamingHosts[host.id]
 
   // 远程桌面：没装 Moonlight 就先装上（问一句），如果检测到桌面正被他人占用则先提醒防止误顶下线
   const openDesktop = async (): Promise<void> => {
-    if (probes[host.id]?.sunshineBusy) {
+    if (!ownStreaming && probes[host.id]?.sunshineBusy) {
       const ok = await confirm(
         `检测到当前已有人正在串流「${host.name}」的远程桌面，继续连接可能会把对方顶下线。仍要连接吗？`,
         { title: '桌面正被占用', okText: '仍要连接' }
@@ -88,10 +89,17 @@ export function HostView({ host }: { host: HostConfig }) {
             {host.moonlight.enabled && p && (
               <>
                 <span className={`pill ${p.sunshine != null ? 'ok' : 'off'}`}>{p.sunshine != null ? 'Sunshine 可用' : 'Sunshine 未响应'}</span>
-                {p.sunshine != null && p.sunshineBusy && (
-                  <span className="pill warn" title="检测到当前已有客户端正在串流这台机器的远程桌面">
-                    桌面正被占用
+                {ownStreaming ? (
+                  <span className="pill ok" title="本机当前正在串流这台机器的远程桌面">
+                    串流中
                   </span>
+                ) : (
+                  p.sunshine != null &&
+                  p.sunshineBusy && (
+                    <span className="pill warn" title="检测到当前已有其他客户端正在串流这台机器的远程桌面">
+                      桌面正被占用
+                    </span>
+                  )
                 )}
               </>
             )}

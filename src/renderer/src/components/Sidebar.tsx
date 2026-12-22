@@ -14,7 +14,7 @@ function avatarColor(id: string): string {
 }
 
 export function Sidebar() {
-  const { config, probes, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers } = useApp()
+  const { config, probes, streamingHosts, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers } = useApp()
   const activeCount = transfers.filter(isActive).length
   const shared = !!settings.shareDevice && config.hosts.some((h) => h.deviceId && h.deviceId === settings.deviceId && !h.isSharedHost && !h.sharedGroupId)
   const sharedGroups = config.sharedGroups ?? []
@@ -26,6 +26,7 @@ export function Sidebar() {
 
   const renderHost = (h: HostConfig) => {
     const p = probes[h.id]
+    const ownStreaming = !!streamingHosts[h.id]
     const st = hostStatus(h, p)
     const scanning = discovery[h.id]?.status === 'scanning'
     const dot = scanning ? 'warn pulse' : st.mismatch ? 'bad' : !p ? 'unknown' : st.online ? (st.fallback ? 'alt' : 'on') : 'off'
@@ -34,7 +35,7 @@ export function Sidebar() {
       : st.mismatch
         ? '这个 IP 上现在是另一台机器'
         : st.online
-          ? `${st.route && st.route.kind !== 'lan' ? st.route.label : '直连'} · 延迟 ${st.latency} ms${p?.sunshineBusy ? ' · 桌面正被占用' : ''}`
+          ? `${st.route && st.route.kind !== 'lan' ? st.route.label : '直连'} · 延迟 ${st.latency} ms${ownStreaming ? ' · 串流中' : p?.sunshineBusy ? ' · 桌面正被占用' : ''}`
           : p
             ? '所有线路都连不上'
             : '检测中'
@@ -60,7 +61,7 @@ export function Sidebar() {
                 {h.host || '未设置地址'}
                 {h.port && h.port !== 22 ? `:${h.port}` : ''}
                 {h.os && h.os !== 'linux' ? ` · ${OS_LABEL[h.os]}` : ''}
-                {p?.sunshineBusy ? ' · 桌面占用' : ''}
+                {ownStreaming ? ' · 串流中' : p?.sunshineBusy ? ' · 桌面占用' : ''}
               </>
             )}
           </div>

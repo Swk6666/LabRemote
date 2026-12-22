@@ -23,6 +23,7 @@ import * as device from './device'
 import * as netHelper from './network-helper'
 import * as mesh from './mesh-setup'
 import * as meshRelay from './mesh-relay'
+import * as meshSync from './mesh-sync'
 import * as setupAll from './setup-all'
 import * as sharedMesh from './shared-mesh'
 import * as overlay from './overlay'
@@ -261,6 +262,7 @@ export function registerIpc(): void {
 
   // ---- Moonlight / Sunshine ----
   handle('moonlight:status', () => moon.status())
+  handle('moonlight:active', () => moon.activeStreams())
   handle('moonlight:stream', (_e, hostId: string, app?: string) => moon.stream(hostId, app))
   handle('moonlight:pair', (_e, hostId: string) => moon.pair(hostId))
   handle('moonlight:listApps', (_e, hostId: string) => moon.listApps(hostId))
@@ -415,6 +417,11 @@ export function registerIpc(): void {
     await peersync.syncAll()
   })
   discovery.initDiscovery()
+  routes.setSunshineLiveChecker({
+    isOwnStream: (id) => moon.activeStreams().includes(id),
+    queryShared: (h) => sharedMesh.querySharedHostSunshineBusy(h),
+    queryMesh: (ip) => meshSync.queryMeshSunshineStatus(ip)
+  })
   routes.initRoutes()
   device.initDevice()
   peersync.initPeerSync()

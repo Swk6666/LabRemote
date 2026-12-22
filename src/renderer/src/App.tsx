@@ -27,6 +27,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   const [settings, setSettings] = useState(initial.settings)
   const [forwards, setForwards] = useState(initial.forwards)
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({})
+  const [streamingHosts, setStreamingHosts] = useState<Record<string, boolean>>({})
   const [discovery, setDiscovery] = useState<Record<string, DiscoveryState>>({})
   const [selectedHostId, setSelectedHostId] = useState<string | null>(initial.config.hosts[0]?.id ?? null)
   const [tabs, setTabs] = useState<TermTab[]>([])
@@ -130,6 +131,31 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     }
   }, [])
   useEffect(() => {
+    let alive = true
+    const timers: ReturnType<typeof setTimeout>[] = []
+    void api.moonlight.active().then((ids) => {
+      if (!alive || !ids.length) return
+      setStreamingHosts((m) => ({ ...m, ...Object.fromEntries(ids.map((id) => [id, true])) }))
+    })
+    const off = api.moonlight.onState((s) => {
+      setStreamingHosts((m) => {
+        if (s.running) return { ...m, [s.hostId]: true }
+        const next = { ...m }
+        delete next[s.hostId]
+        return next
+      })
+      if (!s.running) {
+        // Moonlight 退出后 1.2 秒主动刷一次状态，尽快清除桌面占用标记
+        timers.push(setTimeout(() => refreshRef.current(false), 1200))
+      }
+    })
+    return () => {
+      alive = false
+      off()
+      for (const t of timers) clearTimeout(t)
+    }
+  }, [])
+  useEffect(() => {
     void api.discovery.states().then((list) => setDiscovery(Object.fromEntries(list.map((s) => [s.hostId, s]))))
     return api.discovery.onState((s) => {
       setDiscovery((d) => ({ ...d, [s.hostId]: s }))
@@ -219,6 +245,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     config,
     settings,
     probes,
+    streamingHosts,
     discovery,
     forwards,
     transfers,
