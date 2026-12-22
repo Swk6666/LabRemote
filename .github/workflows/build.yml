@@ -5,57 +5,22 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
-jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      # 只打包不发布：三个平台的安装包由下面的 release 任务统一放进一个 Release。
-      # 用 bash：Windows 的 PowerShell 可能吞掉传给 npm 的 --
-      - run: npm run dist -- --publish never
-        shell: bash
-        env:
-          # 没有签名证书，不去钥匙串里找；macOS 用临时签名（见 electron-builder.yml）
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LabRemote-${{ matrix.os }}
-          path: |
-            dist/*.AppImage
-            dist/*.deb
-            dist/*.exe
-            dist/*.dmg
-          if-no-files-found: error
-          # 打标签时安装包会放进 Release，这里只是中转，保留 1 天，省 Actions 的存储空间
-          retention-days: ${{ github.ref_type == 'tag' && 1 || 7 }}
+# 安装包不经过 Actions 的 artifact 存储：私有仓库免费版只有 500 MB，按小时累计，发几版就用完了。
+# 打标签时先建一个草稿 Release，三个平台各自把安装包传进去，都成功了再公开（Release 里的文件不占这份额度）
+permissions:
+  contents: read
 
-  release:
-    # 打 v* 标签、三个平台都打包成功后，把安装包放进同一个 GitHub Release（在仓库的 Releases 页面下载）
+jobs:
+  draft:
     if: github.ref_type == 'tag'
-    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: 发布到 Releases
+      - name: 建草稿 Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ls -la dist
           cat > notes.md <<'EOF'
           | 电脑 | 下载哪个 |
           |---|---|
@@ -67,6 +32,75 @@ jobs:
           没有代码签名：Windows 提示「Windows 已保护你的电脑」时点「更多信息 → 仍要运行」；
           Mac 提示无法打开时，到「系统设置 → 隐私与安全性」里点「仍要打开」（macOS 14 及更早也可以右键 →「打开」）。
           EOF
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "LabRemote $GITHUB_REF_NAME" --notes-file notes.md \
-            || gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          # 重新运行时已经有了就接着用
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "LabRemote $GITHUB_REF_NAME" --notes-file notes.md
+
+  build:
+    needs: draft
+    # 手动运行时没有 draft 这一步（被跳过），照样打包
+    if: ${{ !cancelled() && needs.draft.result != 'failure' }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 不把令牌留在本地 git 配置里，安装依赖时的脚本拿不到
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      # electron-builder 只打包不发布，安装包由后面的步骤传进 Release。
+      # 用 bash：Windows 的 PowerShell 可能吞掉传给 npm 的 --
+      - run: npm run dist -- --publish never
+        shell: bash
+        env:
+          # 没有签名证书，不去钥匙串里找；macOS 用临时签名（见 electron-builder.yml）
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: 传进草稿 Release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*.AppImage dist/*.deb dist/*.exe dist/*.dmg)
+          [ ${#files[@]} -gt 0 ] || { echo '没有找到安装包'; exit 1; }
+          ls -la "${files[@]}"
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+      # 手动运行没有 Release 可放，只能放 artifact：保留 1 天，用完可以在运行页面上删掉
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
+        with:
+          name: LabRemote-${{ matrix.os }}
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.exe
+            dist/*.dmg
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    # 三个平台都打包成功后才公开
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 公开 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
