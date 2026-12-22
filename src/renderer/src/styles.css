@@ -1435,7 +1435,11 @@ select.input option {
   background: var(--sheet);
   color: var(--text);
 }
-.editor {
+.editor-notice {
+  margin-bottom: 10px;
+}
+/* 要比 textarea.input 的 height: auto 优先 */
+textarea.input.editor {
   width: 100%;
   height: 60vh;
   font-size: 12.5px;
@@ -1682,6 +1686,16 @@ input[type='radio'] {
   white-space: pre-wrap;
   line-height: 1.55;
 }
+.dialog-msg p {
+  margin: 0 0 8px;
+}
+.dialog-msg pre.log {
+  margin-top: 8px;
+  max-height: 30vh;
+}
+.conflict-hint {
+  margin-top: 10px;
+}
 .dialog-msg + .input {
   width: 100%;
 }
@@ -1917,10 +1931,11 @@ input[type='radio'] {
 .term {
   flex: 1;
   min-height: 0;
-  padding: 10px 0 4px 14px;
 }
+/* 留白放在 .xterm 上：FitAddon 算行数时只扣除它自己的内边距，放在外层会多算一行、最后一行被裁掉 */
 .term .xterm {
   height: 100%;
+  padding: 10px 0 4px 14px;
 }
 .term .xterm-viewport {
   background: transparent !important;

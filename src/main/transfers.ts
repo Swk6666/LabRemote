@@ -12,7 +12,7 @@ import { basename, dirname, join } from 'node:path'
 import { posix } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { Client, SFTPWrapper, Stats } from 'ssh2'
-import type { TransferJob } from '../shared/types'
+import type { ConflictPolicy, TransferJob } from '../shared/types'
 import { store } from './store'
 import { connect, exec, q, SshError } from './ssh'
 
@@ -34,6 +34,7 @@ const KEEP_FINISHED = 30
 const S_IFMT = 0o170000
 const S_IFDIR = 0o040000
 const S_IFREG = 0o100000
+const S_IFLNK = 0o120000
 
 interface FileItem {
   /** 目标目录下的相对路径（/ 分隔） */
@@ -48,6 +49,8 @@ interface FileItem {
   offset?: number
   /** 校验失败重传过一次 */
   verifyRetried?: boolean
+  /** 目标位置已有同名文件，按用户的选择没有传 */
+  skipped?: boolean
 }
 
 interface Job extends TransferJob {
@@ -57,6 +60,8 @@ interface Job extends TransferJob {
   /** 需要创建的目录（相对路径，包括空目录） */
   dirs: string[]
   scanned: boolean
+  /** 目标位置已有同名文件时怎么办；旧版本留下的任务没有这一项，按覆盖处理 */
+  onConflict?: ConflictPolicy
 }
 
 interface Control {
@@ -75,7 +80,7 @@ let seq = 0
 // ---------- 对外 ----------
 function publicJob(j: Job): TransferJob {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { sources, items, dirs, scanned, ...pub } = j
+  const { sources, items, dirs, scanned, onConflict, ...pub } = j
   return { ...pub }
 }
 
@@ -90,7 +95,7 @@ function emit(j: Job, force = true): void {
   transferEvents.emit('update', publicJob(j))
 }
 
-function newJob(hostId: string, direction: 'up' | 'down', sources: string[], dest: string): Job {
+function newJob(hostId: string, direction: 'up' | 'down', sources: string[], dest: string, onConflict: ConflictPolicy): Job {
   const h = store.getHost(hostId)
   const first = direction === 'up' ? basename(sources[0]) : posix.basename(sources[0])
   const j: Job = {
@@ -111,7 +116,8 @@ function newJob(hostId: string, direction: 'up' | 'down', sources: string[], des
     sources,
     items: [],
     dirs: [],
-    scanned: false
+    scanned: false,
+    onConflict
   }
   jobs.set(j.id, j)
   prune()
@@ -122,15 +128,31 @@ function newJob(hostId: string, direction: 'up' | 'down', sources: string[], des
 }
 
 /** 加入上传队列 */
-export function enqueueUpload(hostId: string, localPaths: string[], remoteDir: string): TransferJob {
+export function enqueueUpload(hostId: string, localPaths: string[], remoteDir: string, onConflict: ConflictPolicy = 'rename'): TransferJob {
   if (!localPaths.length) throw new Error('没有选择文件')
-  return publicJob(newJob(hostId, 'up', localPaths, remoteDir))
+  return publicJob(newJob(hostId, 'up', localPaths, remoteDir, onConflict))
 }
 
 /** 加入下载队列 */
-export function enqueueDownload(hostId: string, remotePaths: string[], localDir: string): TransferJob {
+export function enqueueDownload(hostId: string, remotePaths: string[], localDir: string, onConflict: ConflictPolicy = 'rename'): TransferJob {
   if (!remotePaths.length) throw new Error('没有选择文件')
-  return publicJob(newJob(hostId, 'down', remotePaths, localDir))
+  return publicJob(newJob(hostId, 'down', remotePaths, localDir, onConflict))
+}
+
+/** 任务在目标目录里占用的顶层名字 */
+function topNames(j: Job): string[] {
+  if (!j.scanned) return j.sources.map((s) => (j.direction === 'up' ? basename(s) : posix.basename(s)))
+  return [...new Set([...j.dirs, ...j.items.map((it) => it.rel)].map((r) => r.split('/')[0]))]
+}
+
+/** 两个任务往同一个目录里写（下载都写到本机，和从哪台主机下载无关） */
+function sameDest(j: Job, hostId: string, direction: 'up' | 'down', dest: string): boolean {
+  return j.direction === direction && j.dest === dest && (direction === 'down' || j.hostId === hostId)
+}
+
+/** 还没传完的任务将要写到这个目录里的名字 */
+export function pendingNames(hostId: string, direction: 'up' | 'down', dest: string): string[] {
+  return [...jobs.values()].filter((j) => sameDest(j, hostId, direction, dest) && !['done', 'failed', 'cancelled'].includes(j.status)).flatMap(topNames)
 }
 
 /** 等任务结束（测试和旧接口用）；出错时抛出 */
@@ -215,7 +237,9 @@ export function clearFinished(): void {
 export function revealPath(id: string): string {
   const j = must(id)
   if (j.direction !== 'down') throw new Error('只有下载的文件在本机')
-  return j.sources.length === 1 ? join(j.dest, posix.basename(j.sources[0])) : j.dest
+  // 保留两份时名字可能变了，以实际写入的为准
+  const names = topNames(j)
+  return j.sources.length === 1 ? join(j.dest, names[0] ?? posix.basename(j.sources[0])) : j.dest
 }
 
 function must(id: string): Job {
@@ -314,6 +338,13 @@ function schedule(): void {
     if (running.size >= MAX_RUNNING) break
     if (j.status !== 'queued' || running.has(j.id)) continue
     if ((perHost.get(j.hostId) ?? 0) >= MAX_RUNNING_PER_HOST) continue
+    // 正在传的任务也在写同一个文件：等它传完，否则两边会同时写同一个临时文件
+    const names = topNames(j)
+    const busy = [...running.keys()].some((id) => {
+      const r = jobs.get(id)
+      return r && sameDest(r, j.hostId, j.direction, j.dest) && topNames(r).some((n) => names.includes(n))
+    })
+    if (busy) continue
     perHost.set(j.hostId, (perHost.get(j.hostId) ?? 0) + 1)
     void run(j)
   }
@@ -545,6 +576,12 @@ const rstat = (c: Conn, p: string): Promise<Stats | null> =>
     throw e
   })
 
+const rlstat = (c: Conn, p: string): Promise<Stats | null> =>
+  rc<Stats>(c, (d) => c.sftp.lstat(p, d)).catch((e: { code?: number }) => {
+    if (e?.code === 2) return null
+    throw e
+  })
+
 async function rmkdirp(c: Conn, dir: string, made: Set<string>): Promise<void> {
   if (made.has(dir) || dir === '/' || dir === '.' || !dir) return
   await rmkdirp(c, posix.dirname(dir), made)
@@ -577,6 +614,17 @@ async function scan(j: Job, c: Conn, ctl: Control): Promise<void> {
   emit(j)
   const items: FileItem[] = []
   const dirs: string[] = []
+  let skipped = 0
+  // 每个顶层项目写到目标目录里的名字；null 表示跳过
+  const placeTop = async (name: string, isDir: boolean): Promise<string | null> => {
+    if (j.onConflict === 'rename') return freeName(j, c, name, isDir, [...dirs, ...items.map((it) => it.rel)])
+    if (j.onConflict === 'skip' && isDir) {
+      // 文件夹和已有的文件夹合并，里面的文件逐个判断；同名的是文件就没法合并，整个跳过
+      const have = await kindAt(j, c, name)
+      if (have === 'other') return null
+    }
+    return name
+  }
   if (j.direction === 'up') {
     const walk = async (abs: string, rel: string, top = false): Promise<void> => {
       if (ctl.stop) return
@@ -586,7 +634,11 @@ async function scan(j: Job, c: Conn, ctl: Control): Promise<void> {
         for (const e of await fs.readdir(abs)) await walk(join(abs, e), `${rel}/${e}`)
       } else if (st.isFile()) items.push({ rel, src: abs, size: st.size, mtime: Math.floor(st.mtimeMs / 1000) })
     }
-    for (const src of j.sources) await walk(src, basename(src), true)
+    for (const src of j.sources) {
+      const top = await placeTop(basename(src), (await fs.stat(src)).isDirectory())
+      if (top === null) skipped++
+      else await walk(src, top, true)
+    }
   } else {
     const walk = async (p: string, rel: string, st?: Stats): Promise<void> => {
       if (ctl.stop) return
@@ -607,7 +659,12 @@ async function scan(j: Job, c: Conn, ctl: Control): Promise<void> {
         }
       } else if (kind === S_IFREG) items.push({ rel, src: p, size: s0.size ?? 0, mtime: s0.mtime ?? 0 })
     }
-    for (const src of j.sources) await walk(src, posix.basename(src))
+    for (const src of j.sources) {
+      const st = await rc<Stats>(c, (d) => s.stat(src, d))
+      const top = await placeTop(posix.basename(src), ((st.mode ?? 0) & S_IFMT) === S_IFDIR)
+      if (top === null) skipped++
+      else await walk(src, top, st)
+    }
   }
   if (ctl.stop) {
     j.scanning = false
@@ -619,8 +676,48 @@ async function scan(j: Job, c: Conn, ctl: Control): Promise<void> {
   j.total = items.reduce((a, f) => a + f.size, 0)
   j.scanned = true
   j.scanning = false
+  if (skipped) j.skipped = skipped
+  // 只传一项、又改了名字：列表里显示新名字
+  if (j.onConflict === 'rename' && j.sources.length === 1) j.name = topNames(j)[0] ?? j.name
   emit(j)
   save()
+}
+
+/** 目标目录里这个名字现在是什么（符号链接本身也算「有」） */
+async function kindAt(j: Job, c: Conn, name: string): Promise<'dir' | 'other' | null> {
+  // 逐个检查很多文件时也算有进展，不要被当成连接卡住
+  lastProgressAt.set(j.id, Date.now())
+  if (j.direction === 'down') {
+    const p = join(j.dest, name)
+    let st = await fs.lstat(p).catch(() => null)
+    if (st?.isSymbolicLink()) st = await fs.stat(p).catch(() => st)
+    return st ? (st.isDirectory() ? 'dir' : 'other') : null
+  }
+  const p = posix.join(j.dest, name)
+  const ls = await rlstat(c, p)
+  if (!ls) return null
+  const st = ((ls.mode ?? 0) & S_IFMT) === S_IFLNK ? await rstat(c, p) : ls
+  return ((st?.mode ?? 0) & S_IFMT) === S_IFDIR ? 'dir' : 'other'
+}
+
+/** 目标目录里没被占用的名字：a.txt -> a (1).txt */
+async function freeName(j: Job, c: Conn, name: string, isDir: boolean, usedRels: string[]): Promise<string> {
+  // 不区分大小写的系统（Windows / macOS）上 A.txt 和 a.txt 是同一个文件，统一按小写比较
+  const used = new Set(usedRels.map((r) => r.split('/')[0].toLowerCase()))
+  // 排在前面的任务，以及已经定好名字的任务，占用的名字也要避开
+  let before = true
+  for (const o of jobs.values()) {
+    if (o === j) before = false
+    else if ((before || o.scanned) && sameDest(o, j.hostId, j.direction, j.dest) && !['done', 'failed', 'cancelled'].includes(o.status))
+      for (const n of topNames(o)) used.add(n.toLowerCase())
+  }
+  const ext = isDir ? '' : (/^.+?((?:\.tar)?\.[^.]+)$/.exec(name)?.[1] ?? '')
+  const stem = name.slice(0, name.length - ext.length)
+  for (let i = 0; i < 10000; i++) {
+    const n = i ? `${stem} (${i})${ext}` : name
+    if (!used.has(n.toLowerCase()) && (await kindAt(j, c, n)) === null) return n
+  }
+  throw new Error(`${name} 的同名文件太多了`)
 }
 
 async function makeDirs(j: Job, c: Conn): Promise<void> {
@@ -677,9 +774,12 @@ function progress(j: Job, delta: number): void {
 
 /** 已传字节数按文件重新算一遍（续传时位置可能回退） */
 function recount(j: Job): void {
-  j.transferred = j.items.reduce((a, it) => a + (it.done ? it.size : Math.min(it.offset ?? 0, it.size)), 0)
-  j.filesDone = j.items.filter((it) => it.done).length
-  j.total = j.items.reduce((a, it) => a + it.size, 0)
+  // 跳过的文件不算在内
+  const items = j.items.filter((it) => !it.skipped)
+  j.transferred = items.reduce((a, it) => a + (it.done ? it.size : Math.min(it.offset ?? 0, it.size)), 0)
+  j.files = items.length
+  j.filesDone = items.filter((it) => it.done).length
+  j.total = items.reduce((a, it) => a + it.size, 0)
 }
 
 async function transferItem(j: Job, it: FileItem, conn: Conn, ctl: Control): Promise<void> {
@@ -687,6 +787,18 @@ async function transferItem(j: Job, it: FileItem, conn: Conn, ctl: Control): Pro
   const target = targetOf(j, it)
   const part = target + PART_SUFFIX
   const up = j.direction === 'up'
+
+  // 选了「跳过」：已经有同名文件就不传（自己传到一半的、校验不过要重传的除外）
+  if (j.onConflict === 'skip' && !it.offset && !it.verifyRetried && (await kindAt(j, conn, it.rel)) !== null) {
+    it.done = true
+    it.skipped = true
+    j.skipped = (j.skipped ?? 0) + 1
+    recount(j)
+    lastProgressAt.set(j.id, Date.now())
+    emit(j, false)
+    save()
+    return
+  }
 
   // 源文件现在的样子：和记录的不一样（中断期间被改过）就从头传
   let size: number

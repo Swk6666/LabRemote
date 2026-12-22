@@ -2,11 +2,15 @@
 import type {
   ActiveForward,
   ComposeProject,
+  ConfigNotice,
+  ConflictPolicy,
   ContainerInfo,
   ContainerStats,
   DiscoveryState,
   EasyTierRelayOptimizeResult,
+  EnqueueResult,
   ExecResult,
+  ForwardFailure,
   HostConfig,
   ImageInfo,
   LocalDevice,
@@ -18,6 +22,7 @@ import type {
   OverlayState,
   ProbeResult,
   PublicConfig,
+  RemoteText,
   SftpEntry,
   SharedGroupInfo,
   SharedHostCard,
@@ -29,6 +34,7 @@ import type {
   SystemStats,
   TermOpenOptions,
   TermOpenResult,
+  TextEncodingName,
   TmuxSession,
   TransferJob
 } from './types'
@@ -59,6 +65,9 @@ export interface Api {
   platform: string
   config: {
     get(): Promise<PublicConfig>
+    /** 启动时配置文件损坏的说明；没有问题返回 null */
+    notice(): Promise<ConfigNotice | null>
+    dismissNotice(): Promise<void>
     saveHost(h: HostConfig): Promise<HostConfig>
     deleteHost(id: string): Promise<void>
     reorderHosts(ids: string[]): Promise<void>
@@ -106,6 +115,8 @@ export interface Api {
     write(id: string, data: string): void
     resize(id: string, cols: number, rows: number): void
     close(id: string): void
+    /** 终端已经处理完这么多字节的输出（流量控制：积压太多时主进程会暂停读取） */
+    ack(id: string, bytes: number): void
     onData(cb: (id: string, data: Uint8Array) => void): Unsubscribe
     /** lost=true 表示连接断开（持久终端会自动重连），false 表示远端程序正常结束 */
     /** lost：连接断开（而不是远端程序退出）；code：远端程序的退出码 */
@@ -138,20 +149,23 @@ export interface Api {
     mkdir(hostId: string, path: string): Promise<void>
     rename(hostId: string, from: string, to: string): Promise<void>
     remove(hostId: string, paths: string[]): Promise<void>
-    /** 弹出选择框选择本地文件/文件夹，加入上传队列；返回任务（取消选择返回 null） */
-    uploadDialog(hostId: string, remoteDir: string, folders: boolean): Promise<TransferJob | null>
+    /** 弹出选择框选择本地文件/文件夹，加入上传队列（取消选择返回 null）；有同名文件时不会加入，返回 conflict */
+    uploadDialog(hostId: string, remoteDir: string, folders: boolean): Promise<EnqueueResult | null>
     /** 把本地文件（拖拽进来的）加入上传队列 */
-    uploadPaths(hostId: string, localPaths: string[], remoteDir: string): Promise<TransferJob>
+    uploadPaths(hostId: string, localPaths: string[], remoteDir: string): Promise<EnqueueResult>
     /** 弹出选择框选择本地保存目录，加入下载队列 */
-    downloadDialog(hostId: string, remotePaths: string[]): Promise<TransferJob | null>
-    readText(hostId: string, path: string): Promise<string>
-    writeText(hostId: string, path: string, content: string): Promise<void>
+    downloadDialog(hostId: string, remotePaths: string[]): Promise<EnqueueResult | null>
+    readText(hostId: string, path: string): Promise<RemoteText>
+    /** encoding：读取时得到的编码 */
+    writeText(hostId: string, path: string, content: string, encoding: TextEncodingName): Promise<void>
     /** 拖拽进窗口的本地文件的真实路径 */
     pathForFile(file: File): string
   }
   /** 文件传输队列 */
   transfer: {
     list(): Promise<TransferJob[]>
+    /** 回答「有同名文件怎么办」并加入队列；null 表示不传了 */
+    resolveConflict(id: string, policy: ConflictPolicy | null): Promise<TransferJob | null>
     pause(id: string): Promise<void>
     /** 继续暂停的任务，或重试出错的任务（从断点接着传） */
     resume(id: string): Promise<void>
@@ -270,6 +284,11 @@ export interface Api {
     open(hostId: string, forwardId: string): Promise<void>
     openSunshineWeb(hostId: string): Promise<void>
     onChanged(cb: (list: ActiveForward[]) => void): Unsubscribe
+    /** 没能自动启动的转发和原因 */
+    failures(): Promise<ForwardFailure[]>
+    onFailures(cb: (list: ForwardFailure[]) => void): Unsubscribe
+    /** 刚刚有一条没能自动启动（同样的原因只通知一次） */
+    onAutoFailed(cb: (f: ForwardFailure) => void): Unsubscribe
   }
   moonlight: {
     status(): Promise<MoonlightStatus>

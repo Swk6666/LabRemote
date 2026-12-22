@@ -1,5 +1,5 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron'
-import type { HostConfig, LocalSettings, Snippet, StreamPatch, TermOpenOptions, ComposeProject } from '../shared/types'
+import type { ConflictPolicy, HostConfig, LocalSettings, Snippet, StreamPatch, TermOpenOptions, ComposeProject, TextEncodingName } from '../shared/types'
 import type { ComposeAction, ContainerAction } from '../shared/api'
 import { store } from './store'
 import * as ssh from './ssh'
@@ -7,6 +7,7 @@ import * as docker from './docker'
 import * as monitor from './monitor'
 import * as sftp from './sftp'
 import * as transfers from './transfers'
+import * as conflicts from './conflicts'
 import * as fwd from './forward'
 import * as moon from './moonlight'
 import * as sunshine from './sunshine'
@@ -57,8 +58,6 @@ async function openDialog(e: IpcMainInvokeEvent, opts: OpenDialogOptions): Promi
   return r.canceled || !r.filePaths.length ? null : r.filePaths
 }
 
-const autoStarted = new Set<string>()
-
 const DISPLAY_MODES = new Set(['', 'borderless', 'fullscreen', 'windowed'])
 
 /** 悬浮球只能改这三项，值也要像样 */
@@ -77,6 +76,8 @@ export function registerIpc(): void {
   transfersReady = transfers.initTransfers()
   // ---- 配置 ----
   handle('config:get', () => store.getPublic())
+  handle('config:notice', () => store.getNotice())
+  handle('config:dismissNotice', () => store.dismissNotice())
   handle('config:saveHost', (_e, h: HostConfig) => {
     const before = store.getFull().hosts.find((x) => x.id === h.id)
     const saved = store.saveHost(h)
@@ -170,6 +171,7 @@ export function registerIpc(): void {
   handle('term:open', (e, opts: TermOpenOptions) => tmux.openSmartTerminal(e.sender, opts))
   ipcMain.on('term:write', (_e, id: string, data: string) => ssh.writeTerminal(id, data))
   ipcMain.on('term:resize', (_e, id: string, cols: number, rows: number) => ssh.resizeTerminal(id, cols, rows))
+  ipcMain.on('term:ack', (_e, id: string, bytes: number) => ssh.ackTerminal(id, bytes))
   ipcMain.on('term:close', (_e, id: string) => ssh.closeTerminal(id))
 
   // ---- tmux 持久会话 ----
@@ -192,41 +194,35 @@ export function registerIpc(): void {
   handle('docker:pullCommand', (_e, hostId: string, image: string) => docker.pullCommand(hostId, image))
 
   // ---- 监控 ----
-  handle('monitor:stats', async (_e, hostId: string) => {
-    const s = await monitor.getStats(hostId)
-    if (!autoStarted.has(hostId)) {
-      autoStarted.add(hostId)
-      void fwd.autoStart(hostId)
-    }
-    return s
-  })
+  handle('monitor:stats', (_e, hostId: string) => monitor.getStats(hostId))
 
   // ---- SFTP ----
   handle('sftp:list', (_e, hostId: string, path: string) => sftp.list(hostId, path))
   handle('sftp:mkdir', (_e, hostId: string, path: string) => sftp.mkdir(hostId, path))
   handle('sftp:rename', (_e, hostId: string, from: string, to: string) => sftp.rename(hostId, from, to))
   handle('sftp:remove', (_e, hostId: string, paths: string[]) => sftp.remove(hostId, paths))
-  // 上传下载只是加入传输队列，马上返回；进度经 transfer:update 推送
+  // 上传下载只是加入传输队列，马上返回；进度经 transfer:update 推送。有同名文件时返回 conflict，界面问过用户再调 transfer:resolveConflict
   handle('sftp:uploadDialog', async (e, hostId: string, remoteDir: string, folders: boolean) => {
     const files = await openDialog(e, { title: folders ? '选择要上传的文件夹' : '选择要上传的文件', properties: [folders ? 'openDirectory' : 'openFile', 'multiSelections'] })
     if (!files) return null
     await transfersReady
-    return transfers.enqueueUpload(hostId, files, remoteDir)
+    return conflicts.enqueue(hostId, 'up', files, remoteDir)
   })
   handle('sftp:uploadPaths', async (_e, hostId: string, paths: string[], remoteDir: string) => {
     await transfersReady
-    return transfers.enqueueUpload(hostId, paths, remoteDir)
+    return conflicts.enqueue(hostId, 'up', paths, remoteDir)
   })
   handle('sftp:downloadDialog', async (e, hostId: string, paths: string[]) => {
     const dirs = await openDialog(e, { title: '选择保存位置', properties: ['openDirectory', 'createDirectory'] })
     if (!dirs) return null
     await transfersReady
-    return transfers.enqueueDownload(hostId, paths, dirs[0])
+    return conflicts.enqueue(hostId, 'down', paths, dirs[0])
   })
   handle('transfer:list', async () => {
     await transfersReady
     return transfers.list()
   })
+  handle('transfer:resolveConflict', (_e, id: string, policy: ConflictPolicy | null) => conflicts.resolve(id, policy))
   handle('transfer:pause', (_e, id: string) => transfers.pause(id))
   handle('transfer:resume', (_e, id: string) => transfers.resume(id))
   handle('transfer:cancel', (_e, id: string) => transfers.cancel(id))
@@ -234,10 +230,13 @@ export function registerIpc(): void {
   handle('transfer:clearFinished', () => transfers.clearFinished())
   handle('transfer:reveal', (_e, id: string) => shell.showItemInFolder(transfers.revealPath(id)))
   handle('sftp:readText', (_e, hostId: string, path: string) => sftp.readText(hostId, path))
-  handle('sftp:writeText', (_e, hostId: string, path: string, content: string) => sftp.writeText(hostId, path, content))
+  handle('sftp:writeText', (_e, hostId: string, path: string, content: string, encoding: TextEncodingName) =>
+    sftp.writeText(hostId, path, content, encoding)
+  )
 
   // ---- 端口转发 ----
   handle('forward:list', () => fwd.listActive())
+  handle('forward:failures', () => fwd.listFailures())
   handle('forward:start', (_e, hostId: string, id: string) => fwd.startById(hostId, id))
   handle('forward:stop', (_e, hostId: string, id: string) => fwd.stopForward(hostId, id))
   handle('forward:open', async (_e, hostId: string, id: string) => {
@@ -406,6 +405,9 @@ export function registerIpc(): void {
   device.sunshineInstallEvents.on('progress', (p) => broadcast('device:sunshineProgress', p))
   mesh.meshEvents.on('progress', (p) => broadcast('device:meshProgress', p))
   fwd.forwardEvents.on('changed', (l) => broadcast('forward:changed', l))
+  fwd.forwardEvents.on('failures', (l) => broadcast('forward:failures', l))
+  fwd.forwardEvents.on('autoFailed', (f) => broadcast('forward:autoFailed', f))
+  fwd.initAutoStart()
   transfers.transferEvents.on('update', (j) => broadcast('transfer:update', j))
   transfers.transferEvents.on('removed', (id) => broadcast('transfer:removed', id))
   moon.moonlightEvents.on('state', (s) => broadcast('moonlight:state', s))

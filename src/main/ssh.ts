@@ -341,9 +341,35 @@ interface Term {
   stream?: ClientChannel
   sender: WebContents
   persistent: boolean
+  /** 发给界面、还没处理完的字节数 */
+  unacked: number
+  paused: boolean
+  /** 界面重新加载过，不会再有人确认这个终端的输出 */
+  orphaned: boolean
 }
 
+/**
+ * 终端流量控制：界面处理不过来时先不读，SSH 窗口用完后服务器上的程序会自己等一等，不会丢输出。
+ * 上限要小（Ctrl+C 之后还要把积压的显示完），也要大到不影响速度。
+ */
+const FLOW_HIGH = 2 * 1024 * 1024
+const FLOW_LOW = 512 * 1024
+
 const terms = new Map<string, Term>()
+const watched = new WeakSet<WebContents>()
+
+/** 界面重新加载后，之前的终端不会再有人确认输出：放开限制，别让里面的程序卡在写输出上 */
+function watchReload(wc: WebContents): void {
+  if (watched.has(wc)) return
+  watched.add(wc)
+  wc.on('did-navigate', () => {
+    for (const t of terms.values()) {
+      if (t.sender !== wc) continue
+      t.orphaned = true
+      resumeOutput(t)
+    }
+  })
+}
 let termSeq = 0
 
 export interface OpenTerminalExtra {
@@ -359,8 +385,9 @@ export async function openTerminal(sender: WebContents, opts: TermOpenOptions, e
   const id = `t${++termSeq}`
   const persistent = !!extra.persistent
   const client = await connect(opts.hostId, persistent ? { keepaliveInterval: 8000, keepaliveCountMax: 3 } : {})
-  const term: Term = { id, hostId: opts.hostId, client, sender, persistent }
+  const term: Term = { id, hostId: opts.hostId, client, sender, persistent, unacked: 0, paused: false, orphaned: false }
   terms.set(id, term)
+  watchReload(sender)
 
   let gotExit = false
   let exitCode: number | null = null
@@ -377,8 +404,17 @@ export async function openTerminal(sender: WebContents, opts: TermOpenOptions, e
   const onStream = (err: Error | undefined, stream: ClientChannel): void => {
     if (err) return finish(`打开会话失败：${err.message}`, false)
     term.stream = stream
-    stream.on('data', (d: Buffer) => safeSend(sender, 'term:data', id, d))
-    stream.stderr.on('data', (d: Buffer) => safeSend(sender, 'term:data', id, d))
+    const onData = (d: Buffer): void => {
+      safeSend(sender, 'term:data', id, d)
+      term.unacked += d.length
+      if (!term.paused && !term.orphaned && term.unacked > FLOW_HIGH) {
+        term.paused = true
+        stream.pause()
+        stream.stderr.pause()
+      }
+    }
+    stream.on('data', onData)
+    stream.stderr.on('data', onData)
     // 远端程序退出时服务器会先发 exit-status；连接断开时没有这一步
     stream.on('exit', (code: number | null) => {
       gotExit = true
@@ -404,6 +440,21 @@ export function dropPersistentTerminals(): void {
 
 export function writeTerminal(id: string, data: string): void {
   terms.get(id)?.stream?.write(data)
+}
+
+/** 界面处理完了 bytes 字节的输出 */
+export function ackTerminal(id: string, bytes: number): void {
+  const t = terms.get(id)
+  if (!t || !(bytes > 0)) return
+  t.unacked = Math.max(0, t.unacked - bytes)
+  if (t.unacked < FLOW_LOW) resumeOutput(t)
+}
+
+function resumeOutput(t: Term): void {
+  if (!t.paused) return
+  t.paused = false
+  t.stream?.resume()
+  t.stream?.stderr.resume()
 }
 
 export function resizeTerminal(id: string, cols: number, rows: number): void {

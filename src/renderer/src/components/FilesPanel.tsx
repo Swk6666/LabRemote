@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { HostConfig, SftpEntry } from '../../../shared/types'
+import type { EnqueueResult, HostConfig, SftpEntry, TextEncodingName } from '../../../shared/types'
+import { eolLabel, restoreEol, toLf } from '../../../shared/eol'
 import { api, errMsg, formatBytes, formatTime } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Empty, Icon, Modal, Spinner, useUi } from './ui'
+import { AsyncButton, Empty, Icon, Modal, Spinner, useGuardedClose, useUi } from './ui'
 import { TransferDock } from './Transfers'
 
 function joinPath(dir: string, name: string): string {
@@ -15,9 +16,28 @@ function parentOf(p: string): string {
   return i <= 0 ? '/' : p.slice(0, i)
 }
 
+interface Editing {
+  path: string
+  /** 文本框里的内容（一律 \n 换行） */
+  text: string
+  original: string
+  /** 服务器上的内容，换行符保持原样 */
+  raw: string
+  /** null：认不出编码，只读 */
+  encoding: TextEncodingName | null
+}
+
+const ENCODING_LABEL: Record<TextEncodingName, string | null> = {
+  utf8: null,
+  'utf8-bom': 'UTF-8 BOM',
+  utf16le: 'UTF-16 LE',
+  utf16be: 'UTF-16 BE',
+  gbk: 'GBK'
+}
+
 export function FilesPanel({ host, visible }: { host: HostConfig; visible: boolean }) {
   const { openTerminal, transfers } = useApp()
-  const { toast, confirm, prompt } = useUi()
+  const { toast, confirm, prompt, choose } = useUi()
   const [path, setPath] = useState<string>(host.defaultDir || '~')
   const [input, setInput] = useState('')
   const [entries, setEntries] = useState<SftpEntry[] | null>(null)
@@ -25,7 +45,8 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [showHidden, setShowHidden] = useState(false)
   const [dragOver, setDragOver] = useState(false)
-  const [editing, setEditing] = useState<{ path: string; text: string; original: string } | null>(null)
+  const [editing, setEditing] = useState<Editing | null>(null)
+  const closeEditor = useGuardedClose(!!editing && editing.text !== editing.original, () => setEditing(null))
   const [loaded, setLoaded] = useState(false)
 
   const load = useCallback(
@@ -74,20 +95,51 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
       return
     }
     try {
-      const text = await api.sftp.readText(host.id, e.path)
-      if (text.includes('\u0000')) {
+      const { text: raw, encoding } = await api.sftp.readText(host.id, e.path)
+      if (raw.includes('\u0000')) {
         if (await confirm(`${e.name} 看起来是二进制文件，要下载到本机吗？`)) await download([e.path])
         return
       }
-      setEditing({ path: e.path, text, original: text })
+      const text = toLf(raw)
+      setEditing({ path: e.path, text, original: text, raw, encoding })
     } catch (err) {
       toast(errMsg(err), 'error')
     }
   }
 
   // 下载和上传都只是加入传输队列，进度显示在下面的「传输」区域
-  const download = async (paths: string[]): Promise<void> => {
-    await api.sftp.downloadDialog(host.id, paths)
+  const download = async (paths: string[]): Promise<void> => queued(await api.sftp.downloadDialog(host.id, paths))
+  const upload = async (folders: boolean): Promise<void> => queued(await api.sftp.uploadDialog(host.id, path, folders))
+
+  // 目标位置有同名的就先问怎么办
+  const queued = async (r: EnqueueResult | null): Promise<void> => {
+    if (!r) return
+    if ('job' in r) {
+      if (r.unchecked) toast('暂时连不上服务器，已加入队列；如果有同名文件，会保留两份')
+      return
+    }
+    const { id, names, total, dest, direction } = r.conflict
+    const what = names.length === 1 ? `「${names[0]}」` : ` ${names.length} 个同名项目`
+    const v = await choose(
+      <>
+        {direction === 'up' ? '服务器' : '本机'}的 <span className="mono">{dest}</span> 里已经有{what}
+        {total > names.length ? `（这次一共 ${total} 项）` : ''}。
+        {names.length > 1 && <pre className="log">{names.slice(0, 50).join('\n') + (names.length > 50 ? `\n…… 等 ${names.length} 项` : '')}</pre>}
+        <div className="muted small conflict-hint">
+          保留两份：新的自动改名，例如 name (1).txt。覆盖和跳过对文件夹是合并：只替换或跳过里面同名的文件，其他文件不动。
+        </div>
+      </>,
+      {
+        title: '已有同名文件',
+        cancelText: direction === 'up' ? '不上传' : '不下载',
+        choices: [
+          { value: 'skip', label: '跳过同名' },
+          { value: 'overwrite', label: '覆盖', className: 'danger' },
+          { value: 'rename', label: '保留两份', className: 'primary' }
+        ]
+      }
+    )
+    await api.transfer.resolveConflict(id, v as 'skip' | 'overwrite' | 'rename' | null)
   }
 
   const toggle = (p: string, multi: boolean): void => {
@@ -105,7 +157,7 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
     const paths = [...e.dataTransfer.files].map((f) => api.sftp.pathForFile(f)).filter(Boolean)
     if (!paths.length) return
     try {
-      await api.sftp.uploadPaths(host.id, paths, path)
+      await queued(await api.sftp.uploadPaths(host.id, paths, path))
     } catch (err) {
       toast(errMsg(err), 'error')
     }
@@ -145,12 +197,12 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
       </div>
       <div className="toolbar">
         <AsyncButton
-          onClick={() => api.sftp.uploadDialog(host.id, path, false)}
+          onClick={() => upload(false)}
         >
           <Icon name="upload" /> 上传文件
         </AsyncButton>
         <AsyncButton
-          onClick={() => api.sftp.uploadDialog(host.id, path, true)}
+          onClick={() => upload(true)}
         >
           <Icon name="upload" /> 上传文件夹
         </AsyncButton>
@@ -255,22 +307,26 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
         <Modal
           title={<span className="mono">{editing.path}</span>}
           width={900}
-          onClose={async () => {
-            if (editing.text !== editing.original && !(await confirm('有未保存的修改，确定关闭？'))) return
-            setEditing(null)
-          }}
+          onClose={closeEditor}
           footer={
             <>
-              <span className="muted small flex1">小文件可直接编辑保存；大文件请下载或在终端里用 vim/nano</span>
-              <button className="btn" onClick={() => setEditing(null)}>
+              <span className="muted small flex1">
+                {[editing.encoding && ENCODING_LABEL[editing.encoding], eolLabel(editing.raw)].filter(Boolean).map((l) => `${l} · `)}
+                {editing.encoding ? '小文件可直接编辑保存；大文件请下载或在终端里用 vim/nano' : '只读'}
+              </span>
+              <button className="btn" onClick={closeEditor}>
                 关闭
               </button>
               <AsyncButton
                 className="primary"
-                disabled={editing.text === editing.original}
+                disabled={!editing.encoding || editing.text === editing.original}
                 onClick={async () => {
-                  await api.sftp.writeText(host.id, editing.path, editing.text)
-                  setEditing({ ...editing, original: editing.text })
+                  const { path: file, text, encoding } = editing
+                  if (!encoding) return
+                  const raw = restoreEol(editing.raw, text)
+                  await api.sftp.writeText(host.id, file, raw, encoding)
+                  // 保存期间可能又改了几个字：只更新「已保存的内容」，不动正在编辑的
+                  setEditing((cur) => (cur?.path === file ? { ...cur, original: text, raw } : cur))
                   toast('已保存', 'ok')
                 }}
               >
@@ -279,9 +335,13 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
             </>
           }
         >
+          {!editing.encoding && (
+            <div className="notice warn editor-notice">没认出这个文件的编码（不是 UTF-8、UTF-16 或 GBK），只能查看，不能保存，以免写坏内容。需要修改请下载后处理。</div>
+          )}
           <textarea
             className="input editor mono"
             spellCheck={false}
+            readOnly={!editing.encoding}
             value={editing.text}
             onChange={(e) => setEditing({ ...editing, text: e.target.value })}
           />

@@ -7,7 +7,7 @@
 - **Moonlight 远程桌面**：调用本机 Moonlight 串流，可设置分辨率/帧率/码率；**一键自动配对**（经 SSH 隧道把 PIN 提交给 Sunshine，不需要开放 47990 端口）、重启 Sunshine、打开 Sunshine 管理页
 - **Docker 管理**：容器列表与 CPU/内存、启动/停止/重启/删除、实时日志、进入容器终端、inspect、镜像列表/拉取/删除、docker compose 项目
 - **服务器概览**：CPU / 内存 / 磁盘 / GPU 利用率与显存，**GPU 进程属于哪个用户、哪个容器**
-- **文件管理 (SFTP)**：浏览、上传/下载文件和文件夹（支持拖拽）、新建、重命名、删除、小文本文件直接编辑；上传下载走**传输队列**，可暂停 / 继续，断网或关掉应用后**断点续传**
+- **文件管理 (SFTP)**：浏览、上传/下载文件和文件夹（支持拖拽）、新建、重命名、删除、小文本文件直接编辑（保持原来的编码和换行，支持 UTF-8 / UTF-16 / GBK）；目标位置有同名文件时先问要保留两份、覆盖还是跳过；上传下载走**传输队列**，可暂停 / 继续，断网或关掉应用后**断点续传**
 - **端口转发**：Jupyter / TensorBoard / Gradio 等一键映射到本机并在浏览器打开，可设为自动启动
 - **快捷命令**：每台主机和通用的常用命令，一键在终端执行或直接获取输出
 - **自动选线路（校外也能连）**：像 ToDesk / UU 远程那样，校园网直连优先，连不上时在所有可用备用线路（公网 IPv6 / EasyTier / Tailscale / ZeroTier / 手动地址）里**自动挑选延迟最低的一条**（带防抖），全不通时再走跳板机。服务器的 IPv6 / EasyTier / Tailscale 地址在连上时自动记下并同步到其他电脑；每条线路都先核对主机指纹，不会连错机器。终端、文件、Moonlight、VS Code、`ssh lab` 都跟着当前线路走
@@ -217,6 +217,8 @@ src/
     docker.ts        docker / compose 命令
     monitor.ts       CPU/内存/磁盘/GPU 采集（一次 SSH 执行一个脚本）
     sftp.ts          文件浏览与编辑
+    encoding.ts      文本编码识别与原样写回
+    conflicts.ts     上传 / 下载前检查同名文件
     device.ts        本机：检测 SSH 服务和 Sunshine、授权密钥、加入我的设备、定时更新本机地址、识别主机系统
     transfers.ts     传输队列：排队、暂停 / 继续、断网重连、断点续传、sha256 校验
     forward.ts       本地端口转发
@@ -230,7 +232,7 @@ src/
     sync.ts          同步目录 / 导入导出 / 邀请码
     peersync.ts      电脑之间经 SSH 直接同步（各台被控电脑上的加密同步信箱）
     crypto.ts        同步文件加密
-    store.ts         配置存储（safeStorage 加密）
+    store.ts         配置存储（safeStorage 加密，每天自动备份到 backups/，损坏时自动恢复）
     integrations.ts  ~/.ssh/config、系统终端、VS Code
     net-tools.ts     Wake-on-LAN（tcp.ts：端口连通检测）
     ipc.ts           IPC 接口

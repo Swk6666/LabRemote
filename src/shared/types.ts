@@ -656,6 +656,30 @@ export interface ActiveForward {
   error?: string
 }
 
+/** 启动时发现配置文件读不出来 */
+export interface ConfigNotice {
+  /** config.json（主机、密钥等） */
+  config?: {
+    error: string
+    /** 损坏的文件另存成了什么名字（在数据目录里） */
+    brokenCopy?: string
+    /** 用哪个时间的备份恢复的；没有可用的备份时为空 */
+    restoredFrom?: number
+    /** 恢复出来的主机数 */
+    hosts: number
+  }
+  /** settings.json（这台电脑自己的设置），已恢复成默认值 */
+  settings?: { brokenCopy?: string }
+}
+
+/** 没能自动启动的转发 */
+export interface ForwardFailure {
+  hostId: string
+  forwardId: string
+  name: string
+  error: string
+}
+
 export interface MoonlightStatus {
   found: boolean
   command?: string
@@ -671,6 +695,37 @@ export interface MoonlightStatus {
 export type TransferStatus = 'queued' | 'running' | 'paused' | 'waiting' | 'done' | 'failed' | 'cancelled'
 
 /** 一个传输任务（一次上传或下载，可以包含多个文件和文件夹） */
+export type TextEncodingName = 'utf8' | 'utf8-bom' | 'utf16le' | 'utf16be' | 'gbk'
+
+/** 在线编辑用的文本文件内容（换行符保持原样） */
+export interface RemoteText {
+  text: string
+  /** null：认不出编码，只能看不能改 */
+  encoding: TextEncodingName | null
+}
+
+/** 目标位置已有同名文件时怎么办 */
+export type ConflictPolicy = 'overwrite' | 'skip' | 'rename'
+
+/** 加入传输队列的结果：直接加入了，或者有同名项目、要先问用户 */
+export type EnqueueResult =
+  | {
+      job: TransferJob
+      /** 没能检查有没有同名文件（连不上服务器）：有的话会自动保留两份 */
+      unchecked?: boolean
+    }
+  | { conflict: TransferConflict }
+
+export interface TransferConflict {
+  id: string
+  direction: 'up' | 'down'
+  dest: string
+  /** 同名的项目 */
+  names: string[]
+  /** 这次一共要传几项 */
+  total: number
+}
+
 export interface TransferJob {
   id: string
   hostId: string
@@ -703,6 +758,8 @@ export interface TransferJob {
   nextRetryAt?: number
   /** 有文件是从断点接着传的 */
   resumed?: boolean
+  /** 因为目标位置已有同名文件而跳过的个数 */
+  skipped?: number
   /** 关闭应用时还没传完，重新打开后处于暂停状态 */
   interrupted?: boolean
   createdAt: number

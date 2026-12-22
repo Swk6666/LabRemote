@@ -31,6 +31,32 @@ api.term.onExit((id, reason, lost, code) => {
   else pendingExit.set(id, [reason, !!lost, code ?? null])
 })
 
+/** 攒够这么多再确认一次，不用每一小段都发消息 */
+const ACK_BATCH = 64 * 1024
+/** 窗口最小化 / 被挡住时浏览器会放慢定时器，终端处理得很慢：积压在这个范围内先确认，不拖慢服务器上的程序（xterm 积压到 50 MB 才会丢弃） */
+const HIDDEN_BACKLOG = 32 * 1024 * 1024
+
+/** 把输出写进终端，处理完后告诉主进程，让它知道能不能继续读 */
+export function termWriter(id: string, write: (d: Uint8Array, done: () => void) => void): DataFn {
+  let backlog = 0
+  let acked = 0
+  const ack = (n: number): void => {
+    acked += n
+    if (acked < ACK_BATCH) return
+    api.term.ack(id, acked)
+    acked = 0
+  }
+  return (d) => {
+    const early = document.hidden && backlog < HIDDEN_BACKLOG
+    backlog += d.length
+    if (early) ack(d.length)
+    write(d, () => {
+      backlog -= d.length
+      if (!early) ack(d.length)
+    })
+  }
+}
+
 export function subscribeTerm(id: string, onData: DataFn, onExit: ExitFn): () => void {
   dataHandlers.set(id, onData)
   exitHandlers.set(id, onExit)

@@ -3,7 +3,7 @@ import type { HostConfig, Snippet } from '../../../shared/types'
 import { newId } from '../../../shared/types'
 import { api } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Empty, Field, Icon, Modal, useUi } from './ui'
+import { AsyncButton, Empty, Field, Icon, Modal, useGuardedClose, useUi } from './ui'
 
 const SUGGESTIONS: Omit<Snippet, 'id'>[] = [
   { name: 'GPU 状态', command: 'nvidia-smi' },
@@ -120,10 +120,11 @@ export function SnippetsPanel({ host, visible }: { host: HostConfig; visible: bo
 
 function SnippetEditor(props: { snippet: Snippet; onClose: () => void; onSave: (s: Snippet) => Promise<void> }) {
   const [s, setS] = useState(props.snippet)
+  const requestClose = useGuardedClose(s.name !== props.snippet.name || s.command !== props.snippet.command, props.onClose)
   return (
     <Modal
       title="快捷命令"
-      onClose={props.onClose}
+      onClose={requestClose}
       footer={
         <>
           <button className="btn" onClick={props.onClose}>

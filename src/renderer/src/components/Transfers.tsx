@@ -40,7 +40,8 @@ function statusText(j: TransferJob, now: number): string {
     }
     case 'done': {
       const took = j.startedAt && j.finishedAt ? Math.round((j.finishedAt - j.startedAt) / 1000) : 0
-      return `已完成 · ${formatBytes(j.total)}${j.files > 1 ? ` · ${j.files} 个文件` : ''}${took ? ` · 用时 ${eta(took)}` : ''}${j.resumed ? ' · 断点续传，已校验' : ''}`
+      if (j.skipped && !j.files) return '已有同名文件，全部跳过，没有传输'
+      return `已完成 · ${formatBytes(j.total)}${j.files > 1 ? ` · ${j.files} 个文件` : ''}${j.skipped ? ` · 跳过 ${j.skipped} 个同名文件` : ''}${took ? ` · 用时 ${eta(took)}` : ''}${j.resumed ? ' · 断点续传，已校验' : ''}`
     }
     case 'failed':
       return `出错：${j.error ?? '未知错误'}${j.transferred ? `（已传 ${sizeText(j)}，重试会接着传）` : ''}`

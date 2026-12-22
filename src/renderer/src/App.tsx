@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ActiveForward, DiscoveryState, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
-import { api } from './api'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
+import { api, formatTime } from './api'
 import { AppCtx, type AppState, type OpenTermOptions } from './context'
 import { Sidebar } from './components/Sidebar'
 import { HostView } from './components/HostView'
@@ -22,10 +22,11 @@ interface TermTab extends OpenTermOptions {
 let tabSeq = 0
 
 export function App({ initial }: { initial: { config: PublicConfig; settings: LocalSettings; forwards: ActiveForward[] } }) {
-  const { toast } = useUi()
+  const { toast, choose } = useUi()
   const [config, setConfig] = useState(initial.config)
   const [settings, setSettings] = useState(initial.settings)
   const [forwards, setForwards] = useState(initial.forwards)
+  const [forwardFailures, setForwardFailures] = useState<ForwardFailure[]>([])
   const [probes, setProbes] = useState<Record<string, ProbeResult>>({})
   const [streamingHosts, setStreamingHosts] = useState<Record<string, boolean>>({})
   const [discovery, setDiscovery] = useState<Record<string, DiscoveryState>>({})
@@ -75,13 +76,45 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       api.config.onChanged(setConfig),
       api.settings.onChanged(setSettings),
       api.forward.onChanged(setForwards),
+      api.forward.onFailures(setForwardFailures),
+      api.forward.onAutoFailed((f) => toast(`端口转发「${f.name || '未命名'}」没能自动启动：${f.error}`, 'error')),
       api.sync.onStatus((m) => {
         if (/失败/.test(m)) toast(m, 'error')
         else if (/拉取|^已从|^已收到/.test(m)) toast(m, 'ok')
       })
     ]
+    void api.forward.failures().then(setForwardFailures)
     return () => offs.forEach((f) => f())
   }, [toast])
+
+  // 启动时配置文件读不出来：说明用了哪份备份、坏掉的文件存在哪
+  useEffect(() => {
+    void api.config.notice().then(async (n) => {
+      if (!n) return
+      const { config: c, settings: s } = n
+      const v = await choose(
+        <>
+          {c && (
+            <p>
+              配置文件 config.json 读不出来（{c.error}）。
+              {c.restoredFrom
+                ? `已用 ${formatTime(c.restoredFrom)} 的自动备份恢复，共 ${c.hosts} 台主机；在那之后的修改可能需要重新做一次。`
+                : '也没有能用的备份，主机列表现在是空的。如果有其他电脑加入了「我的设备」，重新加入后可以同步回来。'}
+            </p>
+          )}
+          {s && <p>这台电脑的设置文件 settings.json 也读不出来，已恢复成默认设置。</p>}
+          {(c?.brokenCopy || s?.brokenCopy) && (
+            <p>
+              原来的文件没有删除，在数据目录里另存为 <span className="mono">{[c?.brokenCopy, s?.brokenCopy].filter(Boolean).join('、')}</span>
+            </p>
+          )}
+        </>,
+        { title: '配置文件损坏', cancelText: '知道了', choices: [{ value: 'open', label: '打开数据目录' }] }
+      )
+      await api.config.dismissNotice()
+      if (v === 'open') await api.sys.openDataDir()
+    })
+  }, [choose])
 
   // 本机自己加入「我的设备」后也在配置里，但不需要（也不能）在这台电脑上控制自己
   const hosts = useMemo(() => visibleHosts(config.hosts, settings.deviceId), [config.hosts, settings.deviceId])
@@ -248,6 +281,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     streamingHosts,
     discovery,
     forwards,
+    forwardFailures,
     transfers,
     openTransfers: () => setShowTransfers(true),
     selectedHostId,

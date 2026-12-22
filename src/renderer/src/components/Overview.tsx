@@ -494,8 +494,9 @@ function GpuCard({ stats }: { stats: SystemStats }) {
             </tr>
           </thead>
           <tbody>
-            {stats.gpuProcs.map((p) => (
-              <tr key={p.pid}>
+            {/* 一个进程用了几张卡就有几行，PID 会重复，不能单独拿来当 key */}
+            {stats.gpuProcs.map((p, i) => (
+              <tr key={`${p.gpuIndex}-${p.pid}-${i}`}>
                 <td>{p.gpuIndex ?? '-'}</td>
                 <td className="mono">{p.pid}</td>
                 <td>{p.user}</td>

@@ -3,15 +3,26 @@ import type { HostConfig, HostRoute } from '../../../shared/types'
 import { emptyHost, newId } from '../../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Field, Icon, Modal, useUi } from './ui'
+import { AsyncButton, Field, Icon, Modal, useGuardedClose, useUi } from './ui'
 
 type Tab = 'basic' | 'auth' | 'desktop' | 'advanced'
+
+/** 用来比较有没有改过：没填和填了又清空算一样 */
+const snapshot = (h: HostConfig): string => JSON.stringify(h, (_k, v: unknown) => (v === '' ? undefined : v))
 
 export function HostEditor(props: { host: HostConfig | null; onClose: () => void }) {
   const { config, selectHost } = useApp()
   const { toast, confirm, prompt } = useUi()
   const isNew = !props.host
   const [draft, setDraft] = useState<HostConfig>(() => (props.host ? structuredClone(props.host) : { ...emptyHost(), keyId: config.keys[0]?.id }))
+  /** 已保存的内容；和 draft 不一样就是有未保存的修改 */
+  const [saved, setSaved] = useState(draft)
+  const requestClose = useGuardedClose(snapshot(draft) !== snapshot(saved), props.onClose)
+  /** 不是用户在表单里改的（自动更新、已经直接保存了的），不算未保存的修改 */
+  const applySaved = (fn: (h: HostConfig) => HostConfig): void => {
+    setDraft(fn)
+    setSaved(fn)
+  }
   const [tab, setTab] = useState<Tab>('basic')
 
   // 编辑期间「自动查找」改了这台主机的地址：用户没动过地址栏的话跟着更新，避免保存时把旧 IP 写回去
@@ -21,7 +32,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
     if (!liveHost || liveHost.host === seenAddr.current) return
     const prev = seenAddr.current
     seenAddr.current = liveHost.host
-    setDraft((d) => (d.host === prev ? { ...d, host: liveHost.host, knownIps: liveHost.knownIps } : d))
+    applySaved((d) => (d.host === prev ? { ...d, host: liveHost.host, knownIps: liveHost.knownIps } : d))
   }, [liveHost])
   const set = (patch: Partial<HostConfig>): void => setDraft((d) => ({ ...d, ...patch }))
   const setMoon = (patch: Partial<HostConfig['moonlight']>): void => setDraft((d) => ({ ...d, moonlight: { ...d.moonlight, ...patch } }))
@@ -49,13 +60,20 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
       toast(err, 'error')
       return null
     }
-    const saved = await api.config.saveHost({ ...draft, name: draft.name.trim(), host: draft.host.trim(), username: draft.username.trim() })
-    setDraft((d) => ({ ...d, password: undefined, hasPassword: saved.hasPassword, sunshine: { ...d.sunshine, password: undefined, hasPassword: saved.sunshine.hasPassword } }))
+    const result = await api.config.saveHost({ ...draft, name: draft.name.trim(), host: draft.host.trim(), username: draft.username.trim() })
+    const clean = (d: HostConfig): HostConfig => ({
+      ...d,
+      password: undefined,
+      hasPassword: result.hasPassword,
+      sunshine: { ...d.sunshine, password: undefined, hasPassword: result.sunshine.hasPassword }
+    })
+    setDraft(clean)
+    setSaved(clean(draft))
     if (close) {
-      selectHost(saved.id)
+      selectHost(result.id)
       props.onClose()
     }
-    return saved
+    return result
   }
 
   const generateKey = async (): Promise<void> => {
@@ -83,14 +101,14 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
 
   const deploy = async (): Promise<void> => {
     if (!draft.keyId) throw new Error('请先选择或生成密钥')
-    const saved = await save(false)
-    if (!saved) return
+    const host = await save(false)
+    if (!host) return
     const pw = await prompt(`输入 ${draft.username}@${draft.host} 的登录密码，用于把公钥写入服务器的 ~/.ssh/authorized_keys（密码不会保存）`, {
       password: true,
       title: '部署公钥'
     })
     if (!pw) return
-    await api.keys.deploy(saved.id, draft.keyId, pw)
+    await api.keys.deploy(host.id, draft.keyId, pw)
     toast('公钥已部署，以后可以免密登录了', 'ok')
   }
 
@@ -105,7 +123,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
   return (
     <Modal
       title={isNew ? '添加主机' : `编辑主机 · ${props.host?.name}`}
-      onClose={props.onClose}
+      onClose={requestClose}
       width={680}
       footer={
         <>
@@ -478,7 +496,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
                   onClick={async () => {
                     if (!(await confirm('只有在确认服务器重装过系统或更换过 SSH 主机密钥时才需要重置。继续？', { danger: true }))) return
                     await api.config.resetHostKey(draft.id)
-                    set({ hostKeyFingerprint: undefined, hostKey: undefined })
+                    applySaved((d) => ({ ...d, hostKeyFingerprint: undefined, hostKey: undefined }))
                   }}
                 >
                   重置指纹

@@ -340,6 +340,28 @@ export function Ring({
 }
 
 // ---------------- 弹窗 ----------------
+/** 当前打开的弹窗，后打开的在最上面；Esc 只关最上面那个 */
+const openModals: { current: () => void }[] = []
+
+function onEscape(e: KeyboardEvent): void {
+  // 正在用输入法选字时，Esc 是取消选字
+  if (e.key !== 'Escape' || e.isComposing) return
+  openModals[openModals.length - 1]?.current()
+}
+
+/** 有未保存的修改时，关闭前先问一句 */
+export function useGuardedClose(dirty: boolean, onClose: () => void): () => void {
+  const { choose } = useUi()
+  return () => {
+    if (!dirty) return onClose()
+    void choose('有未保存的修改，关闭后会丢失。', {
+      title: '放弃修改？',
+      cancelText: '继续编辑',
+      choices: [{ value: 'discard', label: '放弃修改', className: 'danger' }]
+    }).then((v) => v && onClose())
+  }
+}
+
 export function Modal(props: {
   title: ReactNode
   onClose: () => void
@@ -347,13 +369,16 @@ export function Modal(props: {
   footer?: ReactNode
   width?: number
 }) {
+  const closeRef = useRef(props.onClose)
+  closeRef.current = props.onClose
   useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') props.onClose()
+    if (!openModals.length) window.addEventListener('keydown', onEscape)
+    openModals.push(closeRef)
+    return () => {
+      openModals.splice(openModals.indexOf(closeRef), 1)
+      if (!openModals.length) window.removeEventListener('keydown', onEscape)
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [props.onClose])
+  }, [])
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && props.onClose()}>
       <div className="modal" style={{ width: props.width ?? 560 }}>
@@ -377,14 +402,22 @@ interface Toast {
   kind: 'info' | 'ok' | 'error'
 }
 
+export interface Choice {
+  value: string
+  label: string
+  className?: string
+}
+
 interface DialogState {
-  kind: 'confirm' | 'prompt'
+  kind: 'confirm' | 'prompt' | 'choose'
   message: ReactNode
   title?: string
   danger?: boolean
   password?: boolean
   defaultValue?: string
   okText?: string
+  cancelText?: string
+  choices?: Choice[]
   resolve: (v: string | boolean | null) => void
 }
 
@@ -392,6 +425,8 @@ interface UiApi {
   toast: (text: string, kind?: Toast['kind']) => void
   confirm: (message: ReactNode, opts?: { title?: string; danger?: boolean; okText?: string }) => Promise<boolean>
   prompt: (message: ReactNode, opts?: { title?: string; defaultValue?: string; password?: boolean; okText?: string }) => Promise<string | null>
+  /** 几个选项里选一个；取消返回 null */
+  choose: (message: ReactNode, opts: { title?: string; choices: Choice[]; cancelText?: string }) => Promise<string | null>
 }
 
 const UiCtx = createContext<UiApi | null>(null)
@@ -430,6 +465,12 @@ export function UiProvider({ children }: { children: ReactNode }) {
     []
   )
 
+  const choose = useCallback<UiApi['choose']>(
+    (message, opts) =>
+      new Promise((resolve) => setDialog({ kind: 'choose', message, ...opts, resolve: (v) => resolve(typeof v === 'string' ? v : null) })),
+    []
+  )
+
   useEffect(() => {
     if (dialog?.kind === 'prompt') setTimeout(() => inputRef.current?.select(), 30)
   }, [dialog])
@@ -440,7 +481,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <UiCtx.Provider value={{ toast, confirm, prompt }}>
+    <UiCtx.Provider value={{ toast, confirm, prompt, choose }}>
       {children}
       <div className="toasts">
         {toasts.map((t) => (
@@ -454,21 +495,28 @@ export function UiProvider({ children }: { children: ReactNode }) {
       </div>
       {dialog && (
         <Modal
-          title={dialog.title ?? (dialog.kind === 'confirm' ? '确认' : '请输入')}
+          title={dialog.title ?? (dialog.kind === 'prompt' ? '请输入' : '确认')}
           onClose={() => close(dialog.kind === 'confirm' ? false : null)}
-          width={440}
+          width={dialog.kind === 'choose' ? 500 : 440}
           footer={
             <>
-              <button className="btn" onClick={() => close(dialog.kind === 'confirm' ? false : null)}>
-                取消
+              <button className="btn" autoFocus={dialog.kind === 'choose'} onClick={() => close(dialog.kind === 'confirm' ? false : null)}>
+                {dialog.cancelText ?? '取消'}
               </button>
-              <button
-                className={`btn ${dialog.danger ? 'danger' : 'primary'}`}
-                autoFocus={dialog.kind === 'confirm'}
-                onClick={() => close(dialog.kind === 'confirm' ? true : value)}
-              >
-                {dialog.okText ?? '确定'}
-              </button>
+              {dialog.choices?.map((c) => (
+                <button key={c.value} className={`btn ${c.className ?? ''}`} onClick={() => close(c.value)}>
+                  {c.label}
+                </button>
+              ))}
+              {dialog.kind !== 'choose' && (
+                <button
+                  className={`btn ${dialog.danger ? 'danger' : 'primary'}`}
+                  autoFocus={dialog.kind === 'confirm'}
+                  onClick={() => close(dialog.kind === 'confirm' ? true : value)}
+                >
+                  {dialog.okText ?? '确定'}
+                </button>
+              )}
             </>
           }
         >

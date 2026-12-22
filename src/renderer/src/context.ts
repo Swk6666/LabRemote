@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { ActiveForward, DiscoveryState, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
 
 export interface OpenTermOptions {
   hostId: string
@@ -24,6 +24,8 @@ export interface AppState {
   /** 每台主机最近一次「查找新 IP」的状态 */
   discovery: Record<string, DiscoveryState>
   forwards: ActiveForward[]
+  /** 没能自动启动的转发和原因 */
+  forwardFailures: ForwardFailure[]
   /** 传输队列（所有主机） */
   transfers: TransferJob[]
   openTransfers: () => void

@@ -3,7 +3,7 @@ import type { HostConfig, PortForward } from '../../../shared/types'
 import { newId } from '../../../shared/types'
 import { api } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Empty, Field, Icon, Modal, useUi } from './ui'
+import { AsyncButton, Empty, Field, Icon, Modal, useGuardedClose, useUi } from './ui'
 
 const PRESETS: Omit<PortForward, 'id'>[] = [
   { name: 'Jupyter', localPort: 8888, remoteHost: '127.0.0.1', remotePort: 8888, scheme: 'http' },
@@ -15,7 +15,7 @@ const PRESETS: Omit<PortForward, 'id'>[] = [
 ]
 
 export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: boolean }) {
-  const { forwards } = useApp()
+  const { forwards, forwardFailures } = useApp()
   const { toast, confirm } = useUi()
   const [editing, setEditing] = useState<PortForward | null>(null)
 
@@ -24,6 +24,7 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
   }
 
   const active = (id: string) => forwards.find((f) => f.hostId === host.id && f.forwardId === id)
+  const failure = (id: string) => forwardFailures.find((f) => f.hostId === host.id && f.forwardId === id)
   const sunshineTunnel = active('__sunshine')
 
   return (
@@ -72,6 +73,7 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
           <tbody>
             {host.forwards.map((f) => {
               const a = active(f.id)
+              const failed = a || !f.autoStart ? undefined : failure(f.id)
               return (
                 <tr key={f.id}>
                   <td>
@@ -84,6 +86,11 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
                   <td>
                     {a ? (
                       <span className="pill ok">运行中{a.connections ? ` · ${a.connections} 连接` : ''}</span>
+                    ) : failed ? (
+                      <>
+                        <span className="pill off">自动启动失败</span>
+                        <div className="small warn-text">{failed.error}</div>
+                      </>
                     ) : (
                       <span className="pill">未启动</span>
                     )}
@@ -161,7 +168,7 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
           onSave={async (fw) => {
             const exists = host.forwards.some((x) => x.id === fw.id)
             await save(exists ? host.forwards.map((x) => (x.id === fw.id ? fw : x)) : [...host.forwards, fw])
-            if (active(fw.id)) {
+            if (active(fw.id) || failure(fw.id)) {
               await api.forward.stop(host.id, fw.id)
               toast('规则已修改，请重新启动该转发')
             }
@@ -175,11 +182,12 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
 
 function ForwardEditor(props: { fw: PortForward; onClose: () => void; onSave: (f: PortForward) => Promise<void> }) {
   const [f, setF] = useState(props.fw)
+  const requestClose = useGuardedClose(JSON.stringify(f) !== JSON.stringify(props.fw), props.onClose)
   const set = (p: Partial<PortForward>): void => setF((x) => ({ ...x, ...p }))
   return (
     <Modal
       title="端口转发"
-      onClose={props.onClose}
+      onClose={requestClose}
       width={520}
       footer={
         <>

@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { TMUX_EXIT_DETACHED, TMUX_EXIT_GONE } from '../../../shared/types'
-import { api, errMsg, subscribeTerm } from '../api'
+import { api, errMsg, subscribeTerm, termWriter } from '../api'
 
 /** 终端配色跟随外观：深色参考 macOS 深色系统色，浅色参考 GitHub Light（白色文字也看得清） */
 const DARK_THEME = {
@@ -207,7 +207,7 @@ export function TerminalView(props: {
         setState('open')
         unsub = subscribeTerm(
           r.id,
-          (d) => term.write(d),
+          termWriter(r.id, (d, done) => term.write(d, done)),
           (reason, lost, code) => {
             idRef.current = null
             const s = sessionRef.current

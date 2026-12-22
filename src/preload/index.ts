@@ -23,6 +23,8 @@ const api: Api = {
   platform: process.platform,
   config: {
     get: call('config:get'),
+    notice: call('config:notice'),
+    dismissNotice: call('config:dismissNotice'),
     saveHost: call('config:saveHost'),
     deleteHost: call('config:deleteHost'),
     reorderHosts: call('config:reorderHosts'),
@@ -67,6 +69,7 @@ const api: Api = {
     write: (id, data) => ipcRenderer.send('term:write', id, data),
     resize: (id, cols, rows) => ipcRenderer.send('term:resize', id, cols, rows),
     close: (id) => ipcRenderer.send('term:close', id),
+    ack: (id, bytes) => ipcRenderer.send('term:ack', id, bytes),
     onData: on('term:data'),
     onExit: on('term:exit')
   },
@@ -106,6 +109,7 @@ const api: Api = {
   },
   transfer: {
     list: call('transfer:list'),
+    resolveConflict: call('transfer:resolveConflict'),
     pause: call('transfer:pause'),
     resume: call('transfer:resume'),
     cancel: call('transfer:cancel'),
@@ -156,7 +160,10 @@ const api: Api = {
     stop: call('forward:stop'),
     open: call('forward:open'),
     openSunshineWeb: call('forward:openSunshineWeb'),
-    onChanged: on('forward:changed')
+    onChanged: on('forward:changed'),
+    failures: call('forward:failures'),
+    onFailures: on('forward:failures'),
+    onAutoFailed: on('forward:autoFailed')
   },
   moonlight: {
     status: call('moonlight:status'),

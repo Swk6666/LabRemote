@@ -141,7 +141,7 @@ if (!app.requestSingleInstanceLock()) {
     if (quitting) return
     quitting = true
     e.preventDefault()
-    void Promise.race([flushTransfers(), new Promise((r) => setTimeout(r, 2000))]).finally(() => {
+    void Promise.race([Promise.all([flushTransfers(), store.flush()]), new Promise((r) => setTimeout(r, 2000))]).finally(() => {
       stopRelayMonitor()
       stopSharedMeshLoop()
       stopCliServer()

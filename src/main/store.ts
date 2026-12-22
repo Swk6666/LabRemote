@@ -1,10 +1,11 @@
 // 配置存储：config.json（会同步）+ settings.json（仅本机）
 import { app, safeStorage } from 'electron'
-import { promises as fs, mkdirSync, readFileSync, existsSync } from 'node:fs'
+import { promises as fs, mkdirSync, readFileSync, existsSync, copyFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type {
+  ConfigNotice,
   HostConfig,
   LocalSettings,
   PublicConfig,
@@ -72,6 +73,8 @@ const DEFAULT_SETTINGS: StoredSettings = {
   sshAliasPrefix: ''
 }
 
+const SNAPSHOT_EVERY_MS = 2 * 60_000
+
 function emptyConfig(): FullConfig {
   return { version: 1, updatedAt: 0, hosts: [], keys: [], globalSnippets: [] }
 }
@@ -81,6 +84,9 @@ class Store extends EventEmitter {
   private config: FullConfig = emptyConfig()
   private settings: StoredSettings = { ...DEFAULT_SETTINGS }
   private writeChain: Promise<void> = Promise.resolve()
+  private notice: ConfigNotice | null = null
+  private lastSnapshot = 0
+  private snapshotTimer: ReturnType<typeof setTimeout> | null = null
 
   get dataDir(): string {
     return this.dir
@@ -90,29 +96,110 @@ class Store extends EventEmitter {
     this.dir = app.getPath('userData')
     mkdirSync(this.dir, { recursive: true })
     mkdirSync(join(this.dir, 'backups'), { recursive: true })
-    this.settings = { ...DEFAULT_SETTINGS, ...this.readJson<Partial<StoredSettings>>('settings.json', {}) }
-    const raw = this.readJson<{ format?: string; data?: string; config?: FullConfig } | null>('config.json', null)
-    if (raw) {
+    this.settings = { ...DEFAULT_SETTINGS, ...this.readSettings() }
+    if (existsSync(join(this.dir, 'config.json'))) {
       try {
-        this.config = normalizeConfig(this.unwrap(raw))
+        this.config = this.loadConfig('config.json')
+        this.snapshot()
       } catch (e) {
         console.error('读取 config.json 失败', e)
-        // 保留原文件，避免覆盖
-        const bad = join(this.dir, `config.broken-${Date.now()}.json`)
-        void fs.copyFile(join(this.dir, 'config.json'), bad).catch(() => {})
-        this.config = emptyConfig()
+        this.recover(e)
       }
     }
   }
 
-  private readJson<T>(name: string, fallback: T): T {
-    const p = join(this.dir, name)
-    if (!existsSync(p)) return fallback
+  private readSettings(): Partial<StoredSettings> {
+    const p = join(this.dir, 'settings.json')
+    if (!existsSync(p)) return {}
     try {
-      return JSON.parse(readFileSync(p, 'utf8'))
-    } catch {
-      return fallback
+      const v: unknown = JSON.parse(readFileSync(p, 'utf8'))
+      if (!v || typeof v !== 'object') throw new Error('内容不完整')
+      return v
+    } catch (e) {
+      console.error('读取 settings.json 失败', e)
+      this.notice = { ...this.notice, settings: { brokenCopy: this.keepBroken('settings.json') } }
+      return {}
     }
+  }
+
+  /** 读取并解密一份配置文件；损坏、解不开时抛出 */
+  private loadConfig(name: string): FullConfig {
+    const raw: unknown = JSON.parse(readFileSync(join(this.dir, name), 'utf8'))
+    if (!raw || typeof raw !== 'object') throw new Error('内容不完整')
+    const cfg = this.unwrap(raw as { format?: string; data?: string; config?: FullConfig })
+    if (!cfg || typeof cfg !== 'object') throw new Error('内容不完整')
+    return normalizeConfig(cfg)
+  }
+
+  /** 读不出来的文件另存一份（之后的保存会覆盖原文件），返回副本的文件名 */
+  private keepBroken(name: string): string | undefined {
+    const p = join(this.dir, name)
+    try {
+      // 用原文件的修改时间命名：同一个坏文件每次启动只留一份
+      const copy = `${name.replace(/\.json$/, '')}.broken-${stamp(statSync(p).mtime)}.json`
+      if (!existsSync(join(this.dir, copy))) copyFileSync(p, join(this.dir, copy))
+      return copy
+    } catch (e) {
+      console.error(`备份损坏的 ${name} 失败`, e)
+      return undefined
+    }
+  }
+
+  /** config.json 读不出来：先留底，再用最近一份能读的备份，并让界面告诉用户 */
+  private recover(err: unknown): void {
+    const brokenCopy = this.keepBroken('config.json')
+    this.config = emptyConfig()
+    let restoredFrom: number | undefined
+    try {
+      const backups = readdirSync(join(this.dir, 'backups'))
+        .filter((f) => /^(config|auto)-.*\.json$/.test(f))
+        .map((f) => ({ name: `backups/${f}`, at: statSync(join(this.dir, 'backups', f)).mtimeMs }))
+        .sort((a, b) => b.at - a.at)
+      for (const b of backups) {
+        try {
+          this.config = this.loadConfig(b.name)
+          restoredFrom = b.at
+          break
+        } catch {
+          /* 这份也读不出来，看更早的 */
+        }
+      }
+    } catch (e) {
+      console.error('读取配置备份失败', e)
+    }
+    // 恢复出来的内容马上写回去，下次启动就是好的；没能留底时不动原文件
+    if (restoredFrom && brokenCopy) void this.writeFile('config.json', this.wrap(this.config))
+    this.notice = {
+      ...this.notice,
+      config: { error: err instanceof Error ? err.message : String(err), brokenCopy, restoredFrom, hosts: this.config.hosts.length }
+    }
+  }
+
+  /** 启动时配置文件有问题的说明（用户看过之后清掉） */
+  getNotice(): ConfigNotice | null {
+    return this.notice
+  }
+
+  dismissNotice(): void {
+    this.notice = null
+  }
+
+  /** 每天留一份自动备份（当天内随修改更新，最多两分钟写一次），config.json 损坏时从这里恢复 */
+  private snapshot(): void {
+    if (this.snapshotTimer) return
+    const wait = this.lastSnapshot + SNAPSHOT_EVERY_MS - Date.now()
+    if (wait > 0) {
+      this.snapshotTimer = setTimeout(() => {
+        this.snapshotTimer = null
+        this.snapshot()
+      }, wait)
+      this.snapshotTimer.unref()
+      return
+    }
+    // 空配置不备份：不能把当天好的那份盖掉
+    if (!this.config.hosts.length && !this.config.keys.length) return
+    this.lastSnapshot = Date.now()
+    void this.writeFile(`backups/auto-${stamp(new Date()).slice(0, 10)}.json`, this.wrap(this.config)).then(() => this.pruneBackups('auto-', 7))
   }
 
   private unwrap(raw: { format?: string; data?: string; config?: FullConfig }): FullConfig {
@@ -136,10 +223,22 @@ class Store extends EventEmitter {
     const tmp = target + '.tmp'
     this.writeChain = this.writeChain
       .then(async () => {
-        await fs.writeFile(tmp, content, { mode: 0o600 })
+        const fh = await fs.open(tmp, 'w', 0o600)
+        try {
+          await fh.writeFile(content)
+          // 先落盘再改名：否则突然断电时，改名生效了而内容还没写进去，会得到一个空文件
+          await fh.sync()
+        } finally {
+          await fh.close()
+        }
         await fs.rename(tmp, target)
       })
       .catch((e) => console.error('写入失败', name, e))
+    return this.writeChain
+  }
+
+  /** 等写入都落盘（退出前） */
+  flush(): Promise<void> {
     return this.writeChain
   }
 
@@ -147,6 +246,7 @@ class Store extends EventEmitter {
   private commit(opts: { bump?: boolean; reason?: string } = {}): void {
     if (opts.bump !== false) this.config.updatedAt = Date.now()
     void this.writeFile('config.json', this.wrap(this.config))
+    this.snapshot()
     this.emit('config-changed', opts.reason ?? 'local')
   }
 
@@ -339,19 +439,19 @@ class Store extends EventEmitter {
   /** 用同步/导入的配置整体替换本地配置（先备份） */
   async replaceConfig(next: FullConfig, reason: 'sync-pull' | 'import'): Promise<void> {
     if (this.config.hosts.length || this.config.keys.length) {
-      const name = `backups/config-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+      const name = `backups/config-${stamp(new Date())}.json`
       await this.writeFile(name, this.wrap(this.config))
-      await this.pruneBackups()
+      await this.pruneBackups('config-', 10)
     }
     this.config = normalizeConfig(next)
     // 导入时把时间戳更新为现在，使其成为最新版本；同步拉取则保持远端时间戳
     this.commit({ bump: reason === 'import', reason })
   }
 
-  private async pruneBackups(): Promise<void> {
+  private async pruneBackups(prefix: string, keep: number): Promise<void> {
     const dir = join(this.dir, 'backups')
-    const files = (await fs.readdir(dir)).filter((f) => f.startsWith('config-')).sort()
-    for (const f of files.slice(0, Math.max(0, files.length - 10))) await fs.unlink(join(dir, f)).catch(() => {})
+    const files = (await fs.readdir(dir).catch(() => [])).filter((f) => f.startsWith(prefix) && f.endsWith('.json')).sort()
+    for (const f of files.slice(0, Math.max(0, files.length - keep))) await fs.unlink(join(dir, f)).catch(() => {})
   }
 
   // ---------- 本机设置 ----------
@@ -493,6 +593,11 @@ class Store extends EventEmitter {
       this.updateSettings({ sharedHostServerPlain: raw, sharedHostServerEnc: undefined })
     }
   }
+}
+
+/** 文件名里用的时间 */
+function stamp(d: Date): string {
+  return d.toISOString().replace(/[:.]/g, '-')
 }
 
 function maskHost(h: HostConfig): HostConfig {

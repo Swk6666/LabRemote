@@ -1,7 +1,8 @@
 // SFTP 文件浏览与传输
 import type { Client, SFTPWrapper, Stats } from 'ssh2'
 import { posix } from 'node:path'
-import type { SftpEntry } from '../shared/types'
+import type { RemoteText, SftpEntry, TextEncodingName } from '../shared/types'
+import { decodeText, encodeText } from './encoding'
 import { getShared, exec, q } from './ssh'
 import { store } from './store'
 import * as transfers from './transfers'
@@ -57,6 +58,32 @@ export async function list(hostId: string, path: string): Promise<{ path: string
   return { path: dir, entries }
 }
 
+/** 目录里已经有哪些名字（目录本身不存在就是一个都没有）；超时或没权限看时抛出 */
+export async function existing(hostId: string, dir: string, names: string[], timeoutMs: number): Promise<string[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_r, reject) => (timer = setTimeout(() => reject(new Error('服务器没有响应')), timeoutMs)))
+  const check = async (): Promise<string[]> => {
+    const s = await sftp(hostId)
+    const found = await Promise.all(
+      names.map((n) =>
+        cb<Stats>((d) => s.lstat(posix.join(dir, n), d)).then(
+          () => n,
+          (e: { code?: number }) => {
+            if (e?.code === 2) return null // 不存在
+            throw e
+          }
+        )
+      )
+    )
+    return found.filter((n): n is string => n !== null)
+  }
+  try {
+    return await Promise.race([check(), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export async function mkdir(hostId: string, path: string): Promise<void> {
   const s = await sftp(hostId)
   await cb<void>((d) => s.mkdir(path, d))
@@ -102,7 +129,7 @@ export async function download(hostId: string, remotePaths: string[], localDir: 
   await transfers.wait(transfers.enqueueDownload(hostId, remotePaths, localDir).id)
 }
 
-export async function readText(hostId: string, path: string, maxBytes = 512 * 1024): Promise<string> {
+export async function readText(hostId: string, path: string, maxBytes = 512 * 1024): Promise<RemoteText> {
   const s = await sftp(hostId)
   const st = await cb<Stats>((d) => s.stat(path, d))
   if ((st.size ?? 0) > maxBytes) throw new Error(`文件太大（${Math.round((st.size ?? 0) / 1024)} KB），请下载后查看`)
@@ -110,12 +137,14 @@ export async function readText(hostId: string, path: string, maxBytes = 512 * 10
     const chunks: Buffer[] = []
     s.createReadStream(path)
       .on('data', (d: Buffer) => chunks.push(d))
-      .on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      .on('end', () => resolve(decodeText(Buffer.concat(chunks))))
       .on('error', reject)
   })
 }
 
-export async function writeText(hostId: string, path: string, content: string): Promise<void> {
+/** 按打开时的编码写回；有这种编码表示不了的字符时报错，不动服务器上的文件 */
+export async function writeText(hostId: string, path: string, content: string, encoding: TextEncodingName): Promise<void> {
+  const data = encodeText(content, encoding)
   const s = await sftp(hostId)
-  await cb<void>((d) => s.writeFile(path, content, d))
+  await cb<void>((d) => s.writeFile(path, data, d))
 }
