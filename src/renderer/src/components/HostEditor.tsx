@@ -161,6 +161,34 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
           <Field label="Docker 命令" hint="没有 docker 组权限可改为 sudo -n docker；也可以填 podman">
             <input className="input" value={draft.dockerCmd} onChange={(e) => set({ dockerCmd: e.target.value })} />
           </Field>
+          <Field label="所属分组" hint="区分个人私有设备与实验室公用机">
+            <select
+              className="input"
+              value={draft.sharedGroupId ?? ''}
+              onChange={(e) => {
+                const gid = e.target.value || undefined
+                set({ sharedGroupId: gid, isSharedHost: gid ? true : draft.isSharedHost })
+              }}
+            >
+              <option value="">我的设备（个人私有）</option>
+              {(config.sharedGroups ?? []).map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}（共享组）
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="公用机安全隔离" wide hint="公用共享主机绝不参与个人设备组的配置与密钥双向同步">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!draft.isSharedHost || !!draft.sharedGroupId}
+                disabled={!!draft.sharedGroupId}
+                onChange={(e) => set({ isSharedHost: e.target.checked || undefined })}
+              />{' '}
+              标记为公用共享主机（单向接入，不向它写入个人同步信箱）
+            </label>
+          </Field>
           <Field label="备注" wide>
             <textarea className="input" rows={2} value={draft.notes ?? ''} onChange={(e) => set({ notes: e.target.value })} />
           </Field>

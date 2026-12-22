@@ -64,9 +64,9 @@ export function hostPort(address: string, port: number): string {
   return `${address.includes(':') ? `[${address}]` : address}:${port}`
 }
 
-/** 侧边栏里显示的主机：去掉本机自己（本机在「我的设备」里的那一条） */
+/** 侧边栏里显示的主机：去掉本机自己（仅隐藏本机在「我的设备」里的个人条目，保留共享组或专属容器条目） */
 export function visibleHosts(hosts: HostConfig[], localDeviceId: string | undefined): HostConfig[] {
-  return localDeviceId ? hosts.filter((h) => h.deviceId !== localDeviceId) : hosts
+  return localDeviceId ? hosts.filter((h) => h.deviceId !== localDeviceId || !!h.isSharedHost || !!h.sharedGroupId) : hosts
 }
 
 /** 这台主机能用哪些功能：tmux、容器、资源占用只支持 Linux */

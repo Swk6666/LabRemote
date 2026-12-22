@@ -8,7 +8,7 @@
 import http from 'node:http'
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { store } from './store'
-import { getEasyTierStatus } from './network-helper'
+import { getEasyTierStatus, getPersonalEasyTierPeers } from './network-helper'
 import { openMailbox, parseMailbox, sealMailbox } from './peersync'
 
 export const MESH_SYNC_PORT = 47995
@@ -247,15 +247,15 @@ export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<M
   return resp.applied ? 'pushed' : 'same'
 }
 
-/** 扫描当前 EasyTier 组网内所有在线对端并同步配置 */
+/** 仅扫描个人设备组（personal 实例）内的在线对端并同步配置，绝不触碰任何共享组节点 */
 export async function syncMeshPeers(): Promise<{ reached: number; pulled: number; pushed: number }> {
   const out = { reached: 0, pulled: 0, pushed: 0 }
   if (!store.getFull().groupKey) return out
   await ensureMeshSyncServer().catch(() => null)
-  const et = await getEasyTierStatus(true).catch(() => null)
-  if (!et?.running || !et.peers?.length) return out
+  const personal = await getPersonalEasyTierPeers(true).catch(() => ({ ip: undefined, peers: [] }))
+  if (!personal.ip || !personal.peers.length) return out
 
-  const ips = [...new Set(et.peers.map((p) => p.ipv4).filter((ip) => !!ip && ip !== et.ip))]
+  const ips = [...new Set(personal.peers.map((p) => p.ipv4).filter((ip) => !!ip && ip !== personal.ip))]
   for (const ip of ips) {
     const r = await syncMeshPeer(ip).catch(() => 'unreachable' as MeshPeerResult)
     if (r === 'unreachable') continue

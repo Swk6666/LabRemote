@@ -19,6 +19,9 @@ import type {
   ProbeResult,
   PublicConfig,
   SftpEntry,
+  SharedGroupInfo,
+  SharedHostCard,
+  SharedHostServerInfo,
   Snippet,
   SshKeyInfo,
   StreamPatch,
@@ -229,6 +232,36 @@ export interface Api {
     /** 免密码热优化本机与可达远端的 EasyTier 中继节点（热切掉高丢包/高延迟节点） */
     optimizeRelays(opts?: { forceCycle?: boolean; syncRemote?: boolean }): Promise<EasyTierRelayOptimizeResult>
     onMeshProgress(cb: (p: MeshSetupProgress) => void): Unsubscribe
+  }
+  /** 共享分组与实验室公用服务器（个人私组 + 共享公用机双网隔离） */
+  shared: {
+    /** 作为成员加入一个共享组（独立 EasyTier 共享网，绝不暴露个人电脑与私钥） */
+    joinGroup(opts: { name?: string; passphrase: string }): Promise<{ group: SharedGroupInfo; cards: SharedHostCard[]; message: string }>
+    /** 退出共享组并移除对应 EasyTier 共享网 */
+    leaveGroup(groupId: string, removeHosts?: boolean): Promise<{ message: string }>
+    /** 扫描已加入共享组内在线的公用服务器只读名片（并自动刷新已接入公用机的 IP 与线路） */
+    scan(groupId?: string): Promise<SharedHostCard[]>
+    /** 一键将发现的公用服务器（或上面的专属容器端口）接入到我的列表，使用自己的 SSH 密钥 */
+    adoptHost(opts: {
+      card: SharedHostCard
+      name?: string
+      username: string
+      port?: number
+      keyId?: string
+      deployPassword?: string
+    }): Promise<{ host: HostConfig; keyDeployed: boolean; message: string }>
+    /** 一键将本机配置为实验室公用共享服务器（单向只读广播，绝不同步任何人的个人配置与密钥） */
+    enableServer(opts: {
+      groupName?: string
+      passphrase: string
+      displayName?: string
+      defaultUsername?: string
+      sshPort?: number
+      shareDesktop?: boolean
+      installSunshine?: boolean
+    }): Promise<{ server: SharedHostServerInfo; device: LocalDevice; message: string }>
+    /** 关闭本机的公用共享服务器模式 */
+    disableServer(): Promise<{ device: LocalDevice; message: string }>
   }
   forward: {
     list(): Promise<ActiveForward[]>

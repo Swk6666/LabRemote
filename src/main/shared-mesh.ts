@@ -1,0 +1,571 @@
+// 实验室共享组与公用服务器只读广播（方案 2 · 双网隔离）：
+//
+// 安全与隔离边界：
+// 1. 共享组使用独立 scrypt 域分隔密钥、独立 EasyTier 虚拟网段（10.126.127..246.0/24）与独立端口（11011+），
+//    与每个人的个人私网（10.126.126.0/24，端口 11010）彻底物理隔离；
+// 2. 只有显式开启「公用服务器模式」的机器（如实验室共享 GPU 机 bit-MS-7F04）才会在其共享网 IP 的 47996 端口
+//    暴露只读名片（GET /card），且必须通过共享组密钥派生的 HMAC-SHA256 时间戳签名校验（±5 分钟防重放）；
+// 3. 名片仅包含公开只读信息（名称、系统、校园网 IP、共享 EasyTier IP、IPv6、SSH 端口、主机指纹、Sunshine 可用与占用状态），
+//    绝不携带任何 SSH 私钥、登录密码、Sunshine 密码或他人的个人主机配置；
+// 4. 成员的个人电脑加入共享组后作为纯访客客户端，不在共享网上监听 47995 或 47996，互相完全不可见。
+import http from 'node:http'
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
+import { hostname, userInfo } from 'node:os'
+import type { HostConfig, HostRoute, LocalDevice, SharedGroupInfo, SharedHostCard, SharedHostServerInfo } from '../shared/types'
+import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE, newId } from '../shared/types'
+import { store, type SharedGroupFull, type SharedHostServerFull } from './store'
+import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunStatus } from './network-helper'
+import {
+  applyEasyTierNetworks,
+  deriveSharedGroup,
+  emitSetupProgress
+} from './mesh-setup'
+import {
+  canAutoInstallSunshine,
+  deviceId,
+  enableSsh,
+  ensureSunshineRunningIfInstalled,
+  hasGraphicalDesktop,
+  info as deviceInfo,
+  installSunshine,
+  localHostKey,
+  localLearnInfo,
+  localOs,
+  pickPrimary,
+  sshPort as localSshPort,
+  sunshineInstalled
+} from './device'
+import { generateKey } from './keys'
+import { deployPublicKey } from './ssh'
+import { sunshineInspect, tcpProbe } from './tcp'
+import { probe as probeHost } from './routes'
+
+export const SHARED_CARD_PORT = 47996
+const AUTH_WINDOW_MS = 5 * 60_000
+const REQUEST_TIMEOUT_MS = 3500
+const MAX_BODY_BYTES = 256 * 1024
+
+function cardAuthKey(groupKey: string): Buffer {
+  return Buffer.from(hkdfSync('sha256', Buffer.from(groupKey, 'base64'), Buffer.from('labremote-shared-card'), Buffer.from('v1'), 32))
+}
+
+export function signSharedCardHeader(groupKey: string, payload: string, now = Date.now()): string {
+  const ts = String(now)
+  const mac = createHmac('sha256', cardAuthKey(groupKey)).update(`${ts}:${payload}`).digest('hex')
+  return `${ts}.${mac}`
+}
+
+export function verifySharedCardHeader(groupKey: string, header: string | undefined, payload: string, now = Date.now()): boolean {
+  if (!header) return false
+  const dot = header.indexOf('.')
+  if (dot <= 0) return false
+  const tsStr = header.slice(0, dot)
+  const macHex = header.slice(dot + 1)
+  const ts = Number(tsStr)
+  if (!Number.isFinite(ts) || Math.abs(now - ts) > AUTH_WINDOW_MS) return false
+  const expected = createHmac('sha256', cardAuthKey(groupKey)).update(`${tsStr}:${payload}`).digest()
+  let actual: Buffer
+  try {
+    actual = Buffer.from(macHex, 'hex')
+  } catch {
+    return false
+  }
+  return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
+/** 构造本机公用服务器的只读名片（绝不含密码、私钥或个人配置） */
+async function buildLocalSharedCard(srv: SharedHostServerFull, sharedIp: string): Promise<SharedHostCard> {
+  const port = srv.sshPort || localSshPort()
+  const [learn, sshUp, sunInst, sunInfo] = await Promise.all([
+    localLearnInfo().catch(() => ({ v4: [], v6: [] })),
+    tcpProbe('127.0.0.1', port, 1200),
+    sunshineInstalled().catch(() => false),
+    srv.shareDesktop ? sunshineInspect('127.0.0.1', 47989, 1200).catch(() => null) : Promise.resolve(null)
+  ])
+  const hk = sshUp !== null ? await localHostKey(port).catch(() => null) : null
+  const lanIp = pickPrimary(learn)
+  const ipv6 = learn.v6[0]?.address
+  return {
+    groupId: srv.groupId,
+    groupName: srv.groupName,
+    deviceId: deviceId(),
+    name: srv.displayName || hostname(),
+    os: localOs(),
+    hostname: hostname(),
+    defaultUsername: srv.defaultUsername || userInfo().username,
+    sshPort: port,
+    hostKeyFingerprint: hk?.fingerprint,
+    hostKey: hk?.hostKey,
+    lanIp,
+    sharedIp,
+    ipv6,
+    sunshineInstalled: srv.shareDesktop && (sunInst || sunInfo !== null),
+    sunshineRunning: srv.shareDesktop && sunInfo !== null,
+    sunshineBusy: srv.shareDesktop && !!sunInfo?.busy,
+    updatedAt: Date.now()
+  }
+}
+
+// ---------- 公用服务器只读名片广播服务（仅绑定在共享网 IP:47996） ----------
+
+let cardServer: http.Server | null = null
+let boundSharedIp = ''
+let boundGroupId = ''
+
+export function createSharedCardHttpServer(
+  getServerCfg: () => SharedHostServerFull | undefined,
+  getCard: (srv: SharedHostServerFull) => Promise<SharedHostCard>
+): http.Server {
+  return http.createServer(async (req, res) => {
+    if (req.method !== 'GET' || req.url !== '/card') {
+      res.writeHead(404)
+      res.end()
+      return
+    }
+    const srv = getServerCfg()
+    if (!srv) {
+      res.writeHead(403)
+      res.end()
+      return
+    }
+    const authHeader = typeof req.headers['x-labremote-shared-auth'] === 'string' ? req.headers['x-labremote-shared-auth'] : undefined
+    if (!verifySharedCardHeader(srv.groupKey, authHeader, `GET:/card:${srv.groupId}`)) {
+      res.writeHead(403)
+      res.end()
+      return
+    }
+    try {
+      const card = await getCard(srv)
+      const body = JSON.stringify(card)
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body)
+      })
+      res.end(body)
+    } catch {
+      res.writeHead(500)
+      res.end()
+    }
+  })
+}
+
+export function stopSharedCardServer(): void {
+  if (cardServer) {
+    try {
+      cardServer.close()
+    } catch {
+      /* ignore */
+    }
+    cardServer = null
+    boundSharedIp = ''
+    boundGroupId = ''
+  }
+}
+
+/** 若本机开启了公用服务器模式，确保仅在共享网 EasyTier IP 上监听 47996 只读名片接口 */
+export async function ensureSharedCardServer(): Promise<string | null> {
+  const srv = store.getSharedHostServer()
+  if (!srv) {
+    stopSharedCardServer()
+    return null
+  }
+  const et = await getEasyTierStatus(false).catch(() => null)
+  const mesh = et?.sharedMeshes?.find((m) => m.groupId === srv.groupId && m.running && m.ip)
+  const ip = mesh?.ip ?? ''
+  if (!ip) {
+    stopSharedCardServer()
+    return null
+  }
+  if (cardServer && boundSharedIp === ip && boundGroupId === srv.groupId) return ip
+
+  stopSharedCardServer()
+  const httpSrv = createSharedCardHttpServer(
+    () => store.getSharedHostServer(),
+    (s) => buildLocalSharedCard(s, ip)
+  )
+  return new Promise((resolve) => {
+    httpSrv.once('error', () => {
+      try {
+        httpSrv.close()
+      } catch {
+        /* ignore */
+      }
+      resolve(null)
+    })
+    httpSrv.listen(SHARED_CARD_PORT, ip, () => {
+      cardServer = httpSrv
+      boundSharedIp = ip
+      boundGroupId = srv.groupId
+      resolve(ip)
+    })
+  })
+}
+
+// ---------- 客户端扫描共享组内公用服务器名片 ----------
+
+export async function fetchSharedCard(ip: string, group: Pick<SharedGroupFull, 'id' | 'groupKey'>, port = SHARED_CARD_PORT): Promise<SharedHostCard | null> {
+  const reqAuth = signSharedCardHeader(group.groupKey, `GET:/card:${group.id}`)
+  const resp = await new Promise<{ status: number; auth?: string; body: string } | null>((resolve) => {
+    const req = http.request(
+      {
+        host: ip,
+        port,
+        path: '/card',
+        method: 'GET',
+        headers: { 'X-LabRemote-Shared-Auth': reqAuth }
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        let size = 0
+        res.on('data', (c: Buffer) => {
+          size += c.length
+          if (size <= MAX_BODY_BYTES) chunks.push(c)
+        })
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            auth: typeof res.headers['x-labremote-shared-auth'] === 'string' ? res.headers['x-labremote-shared-auth'] : undefined,
+            body: Buffer.concat(chunks).toString('utf8')
+          })
+        })
+      }
+    )
+    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
+      req.destroy()
+      resolve(null)
+    })
+    req.on('error', () => resolve(null))
+    req.end()
+  })
+  if (!resp || resp.status !== 200) return null
+  if (!verifySharedCardHeader(group.groupKey, resp.auth, resp.body)) return null
+  try {
+    const card = JSON.parse(resp.body) as SharedHostCard
+    if (!card || card.groupId !== group.id || !card.deviceId || !card.sharedIp) return null
+    return card
+  } catch {
+    return null
+  }
+}
+
+/** 根据共享公用机最新名片，静默更新本机已接入主机的校园网 IP / 共享网线路 / 主机指纹（绝不触碰用户自己的密钥、用户名与容器端口） */
+function reconcileAdoptedHost(card: SharedHostCard): HostConfig | undefined {
+  const all = store.getFull().hosts
+  const matched = all.filter((h) => h.sharedGroupId === card.groupId && h.deviceId === card.deviceId)
+  for (const h of matched) {
+    let changed = false
+    const next: HostConfig = structuredClone(h)
+    if (card.lanIp && next.host !== card.lanIp) {
+      next.host = card.lanIp
+      next.knownIps = [card.lanIp, ...(next.knownIps ?? []).filter((x) => x !== card.lanIp)].slice(0, 8)
+      changed = true
+    } else if (!next.host && card.sharedIp) {
+      next.host = card.sharedIp
+      changed = true
+    }
+    const routes = [...(next.routes ?? [])]
+    const upsertRoute = (kind: HostRoute['kind'], address: string | undefined, label: string): void => {
+      if (!address) return
+      const idx = routes.findIndex((r) => r.auto && r.kind === kind)
+      if (idx >= 0) {
+        if (routes[idx].address !== address) {
+          routes[idx] = { ...routes[idx], address, learnedAt: Date.now() }
+          changed = true
+        }
+      } else {
+        routes.push({ id: newId(), kind, address, label, auto: true, learnedAt: Date.now() })
+        changed = true
+      }
+    }
+    upsertRoute('easytier', card.sharedIp, `${card.groupName || '共享网'} EasyTier`)
+    if (card.ipv6) upsertRoute('ipv6', card.ipv6, 'IPv6')
+    if (changed) next.routes = routes
+    // 只在用户连接的是宿主机原生 SSH 端口时同步宿主机指纹（若是容器端口如 2222，容器有自己独立的主机指纹）
+    if (card.hostKeyFingerprint && next.port === card.sshPort && next.hostKeyFingerprint !== card.hostKeyFingerprint) {
+      next.hostKeyFingerprint = card.hostKeyFingerprint
+      next.hostKey = card.hostKey
+      changed = true
+    }
+    if (changed) store.putHost(next)
+  }
+  return matched[0]
+}
+
+/** 扫描一个或全部已加入共享组内的公用服务器名片 */
+export async function scanSharedGroups(groupId?: string): Promise<SharedHostCard[]> {
+  const groups = groupId ? store.getSharedGroups().filter((g) => g.id === groupId) : store.getSharedGroups()
+  if (!groups.length) return []
+  const et = await getEasyTierStatus(true).catch(() => null)
+  if (!et?.running || !et.sharedMeshes?.length) return []
+
+  const results: SharedHostCard[] = []
+  await Promise.all(
+    groups.map(async (g) => {
+      const mesh = et.sharedMeshes?.find((m) => m.groupId === g.id && m.running)
+      if (!mesh?.peers?.length) return
+      const peerIps = [...new Set(mesh.peers.map((p) => p.ipv4).filter((ip) => !!ip && ip !== mesh.ip))]
+      const cards = await Promise.all(peerIps.map((ip) => fetchSharedCard(ip, g).catch(() => null)))
+      for (const card of cards) {
+        if (!card) continue
+        const adopted = reconcileAdoptedHost(card)
+        results.push({
+          ...card,
+          groupName: g.name || card.groupName,
+          alreadyAdopted: !!adopted,
+          adoptedHostId: adopted?.id
+        })
+      }
+    })
+  )
+  return results.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// ---------- 成员端操作：加入共享组 / 退出共享组 / 接入公用机 ----------
+
+export async function joinSharedGroup(opts: {
+  name?: string
+  passphrase: string
+}): Promise<{ group: SharedGroupInfo; cards: SharedHostCard[]; message: string }> {
+  const group = deriveSharedGroup(opts.passphrase, opts.name)
+  // 若检测到 Clash Verge 且尚未配置共存，顺手自动修复（无需密码）
+  const tun = await getProxyTunStatus().catch(() => null)
+  if (tun?.detected && tun.canAutoFix && !tun.compatible) {
+    emitSetupProgress({ phase: 'clash', message: '正在安全配置 Clash Verge TUN 共存…' })
+    await fixClashVergeTun()
+  }
+
+  store.upsertSharedGroup(group)
+  emitSetupProgress({ phase: 'service', message: `正在接入共享网络「${group.name}」（10.126.${group.subnet}.0/24）…` })
+  await applyEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false })
+
+  // 等待共享组节点上线后立刻扫描公用服务器名片（最多等 5 秒）
+  emitSetupProgress({ phase: 'sync', message: `正在扫描「${group.name}」内在线的公用服务器…` })
+  let cards: SharedHostCard[] = []
+  for (let i = 0; i < 6; i++) {
+    cards = await scanSharedGroups(group.id).catch(() => [])
+    if (cards.length > 0) break
+    await new Promise((r) => setTimeout(r, 900))
+  }
+
+  const { groupKey: _gk, ...pubGroup } = group
+  const message = cards.length
+    ? `已加入共享组「${group.name}」，发现 ${cards.length} 台在线公用机（${cards.map((c) => c.name).join('、')}）`
+    : `已加入共享组「${group.name}」（虚拟网段 10.126.${group.subnet}.0/24）。公用机开启共享服务后点击「扫描公用机」即可自动发现`
+  emitSetupProgress({ phase: 'done', message })
+  return { group: pubGroup, cards, message }
+}
+
+export async function leaveSharedGroup(groupId: string, removeHosts = false): Promise<{ message: string }> {
+  const existed = store.getSharedGroup(groupId)
+  store.removeSharedGroup(groupId, removeHosts)
+  // 如果本机还有个人组或其他共享组/公用服务，则重写配置并重启 EasyTier 移除对应共享网卡
+  const hasAnyMesh = !!store.getFull().groupKey || store.getSharedGroups().length > 0 || !!store.getSharedHostServer()
+  if (hasAnyMesh) {
+    await applyEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false }).catch(() => {})
+  }
+  return { message: `已退出共享组${existed ? `「${existed.name}」` : ''}${removeHosts ? '并清理其主机列表' : ''}` }
+}
+
+/** 一键将发现的公用服务器（或该机器上你自己的容器端口，如 2222）接入侧边栏共享分组 */
+export async function adoptSharedHost(opts: {
+  card: SharedHostCard
+  name?: string
+  username: string
+  port?: number
+  keyId?: string
+  deployPassword?: string
+}): Promise<{ host: HostConfig; keyDeployed: boolean; message: string }> {
+  const card = opts.card
+  const username = opts.username.trim()
+  if (!username) throw new Error('请填写登录用户名')
+  const port = opts.port && opts.port > 0 && opts.port <= 65535 ? Math.floor(opts.port) : card.sshPort || 22
+
+  // 默认使用用户自己的密钥；如果没有密钥就自动为本人生成一把独立 ed25519 密钥
+  let keyId = opts.keyId
+  if (!keyId) {
+    const existing = store.getFull().keys[0]
+    keyId = existing ? existing.id : generateKey('我的 SSH 密钥').id
+  }
+  const key = store.getKey(keyId)
+  if (!key) throw new Error('所选 SSH 密钥不存在')
+
+  const isContainerPort = port !== card.sshPort
+  const routes: HostRoute[] = [
+    {
+      id: newId(),
+      kind: 'easytier',
+      address: card.sharedIp,
+      label: `${card.groupName || '共享网'} EasyTier`,
+      auto: true,
+      learnedAt: Date.now()
+    }
+  ]
+  if (card.ipv6) {
+    routes.push({ id: newId(), kind: 'ipv6', address: card.ipv6, label: 'IPv6', auto: true, learnedAt: Date.now() })
+  }
+
+  const host: HostConfig = {
+    id: newId(),
+    name: (opts.name ?? '').trim() || (isContainerPort ? `${card.name} (:${port})` : card.name),
+    host: card.lanIp || card.sharedIp,
+    port,
+    username,
+    auth: 'key',
+    keyId: key.id,
+    dockerCmd: 'docker',
+    tmux: card.os === 'linux',
+    autoDiscover: true,
+    knownIps: card.lanIp ? [card.lanIp] : [],
+    routes,
+    autoRoutes: true,
+    os: card.os,
+    deviceId: card.deviceId,
+    sharedGroupId: card.groupId,
+    isSharedHost: true,
+    hostKeyFingerprint: isContainerPort ? undefined : card.hostKeyFingerprint,
+    hostKey: isContainerPort ? undefined : card.hostKey,
+    moonlight: { ...DEFAULT_MOONLIGHT, enabled: !isContainerPort && card.sunshineInstalled },
+    sunshine: { ...DEFAULT_SUNSHINE },
+    forwards: [],
+    snippets: [],
+    notes: isContainerPort ? `共享机 ${card.name} 上的专属端口` : `来自共享组「${card.groupName}」`
+  }
+
+  store.putHost(host)
+
+  let keyDeployed = false
+  if (opts.deployPassword) {
+    // 先快速探测选出最优可达线路，再部署本人的公钥（密码仅用于本次写入 authorized_keys，绝不保存）
+    await probeHost(host.id, { force: true }).catch(() => {})
+    await deployPublicKey(host.id, key.publicKey, opts.deployPassword)
+    keyDeployed = true
+  } else {
+    void probeHost(host.id, { force: true }).catch(() => {})
+  }
+
+  const masked = store.getPublic().hosts.find((h) => h.id === host.id) ?? host
+  const message = keyDeployed
+    ? `已接入「${host.name}」并自动部署了你的专属 SSH 公钥，之后直接免密登录`
+    : `已接入「${host.name}」到「${card.groupName}」分组（使用你的密钥 ${key.name}）`
+  return { host: masked, keyDeployed, message }
+}
+
+// ---------- 公用服务器端操作：一键将本机设为实验室公用共享服务器 ----------
+
+export async function enableSharedServer(opts: {
+  groupName?: string
+  passphrase: string
+  displayName?: string
+  defaultUsername?: string
+  sshPort?: number
+  shareDesktop?: boolean
+  installSunshine?: boolean
+}): Promise<{ server: SharedHostServerInfo; device: LocalDevice; message: string }> {
+  const group = deriveSharedGroup(opts.passphrase, opts.groupName)
+  const port = opts.sshPort && opts.sshPort > 0 && opts.sshPort <= 65535 ? Math.floor(opts.sshPort) : localSshPort()
+  const shareDesktop = opts.shareDesktop !== false
+
+  const srv: SharedHostServerFull = {
+    groupId: group.id,
+    groupName: group.name,
+    groupKey: group.groupKey,
+    subnet: group.subnet,
+    portOffset: group.portOffset,
+    displayName: (opts.displayName ?? '').trim() || hostname(),
+    defaultUsername: (opts.defaultUsername ?? '').trim() || userInfo().username,
+    sshPort: port,
+    shareDesktop
+  }
+
+  // 1. Clash Verge TUN 共存
+  const tun = await getProxyTunStatus().catch(() => null)
+  if (tun?.detected && tun.canAutoFix && !tun.compatible) {
+    emitSetupProgress({ phase: 'clash', message: '正在安全配置 Clash Verge TUN 共存…' })
+    await fixClashVergeTun()
+  }
+
+  // 2. 保存公用服务器配置（绝不写入个人同步配置 config.json）并启动共享组 EasyTier
+  store.setSharedHostServer(srv)
+  emitSetupProgress({ phase: 'service', message: `正在启动公用服务器共享网络「${srv.groupName}」（10.126.${srv.subnet}.0/24）…` })
+  const status = await applyEasyTierNetworks({
+    includePersonal: !!store.getFull().groupKey,
+    forceReconfigure: false
+  })
+
+  // 3. 确保本机 SSH 运行（如未开）
+  if ((await tcpProbe('127.0.0.1', port, 1000)) === null) {
+    await enableSsh().catch(() => {})
+  }
+
+  // 4. 如允许远程桌面，确保 Sunshine 运行或按需安装
+  if (shareDesktop) {
+    if (await sunshineInstalled().catch(() => false)) {
+      await ensureSunshineRunningIfInstalled().catch(() => false)
+    } else if (opts.installSunshine !== false && canAutoInstallSunshine() && hasGraphicalDesktop()) {
+      await installSunshine({
+        onProgress: (p) => emitSetupProgress({ phase: 'sunshine', received: p.received, total: p.total, message: p.message })
+      }).catch(() => {})
+    }
+  }
+
+  // 5. 启动只读名片广播服务（仅绑定共享网 IP:47996）
+  clearEasyTierCache()
+  const boundIp = await ensureSharedCardServer()
+  const mesh = status.sharedMeshes?.find((m) => m.groupId === srv.groupId)
+  const sharedIp = boundIp || mesh?.ip
+  const serverInfo: SharedHostServerInfo = {
+    groupId: srv.groupId,
+    groupName: srv.groupName,
+    subnet: srv.subnet,
+    portOffset: srv.portOffset,
+    displayName: srv.displayName,
+    defaultUsername: srv.defaultUsername,
+    sshPort: srv.sshPort,
+    shareDesktop: srv.shareDesktop,
+    running: !!sharedIp,
+    sharedIp
+  }
+
+  const dev = await deviceInfo()
+  const message = sharedIp
+    ? `本机已作为「${srv.groupName}」公用服务器上线（共享网 IP：${sharedIp}）。其他同学用同一共享口令即可发现并接入，且完全不互通彼此的个人设备与密钥`
+    : `已保存公用服务器配置，正在等待共享网络上线（10.126.${srv.subnet}.0/24）`
+  emitSetupProgress({ phase: 'done', message })
+  return { server: serverInfo, device: dev, message }
+}
+
+export async function disableSharedServer(): Promise<{ device: LocalDevice; message: string }> {
+  const prev = store.getSharedHostServer()
+  stopSharedCardServer()
+  store.setSharedHostServer(null)
+  const hasAnyMesh = !!store.getFull().groupKey || store.getSharedGroups().length > 0
+  if (hasAnyMesh) {
+    await applyEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false }).catch(() => {})
+  }
+  const dev = await deviceInfo()
+  return { device: dev, message: prev ? `已关闭「${prev.groupName}」公用服务器模式` : '本机未开启公用服务器模式' }
+}
+
+// ---------- 后台维护：保持公用机只读广播在线 + 定期刷新已接入公用机的最新地址 ----------
+
+let sharedTimer: NodeJS.Timeout | null = null
+
+export function startSharedMeshLoop(): void {
+  if (sharedTimer) return
+  void ensureSharedCardServer().catch(() => null)
+  // 启动后 12 秒做一次静默共享组扫描（刷新公用机 IP），之后每 2 分钟巡检一次
+  setTimeout(() => {
+    void ensureSharedCardServer().catch(() => null)
+    if (store.getSharedGroups().length) void scanSharedGroups().catch(() => [])
+  }, 12_000)
+  sharedTimer = setInterval(() => {
+    void ensureSharedCardServer().catch(() => null)
+    if (store.getSharedGroups().length) void scanSharedGroups().catch(() => [])
+  }, 120_000)
+}
+
+export function stopSharedMeshLoop(): void {
+  if (sharedTimer) clearInterval(sharedTimer)
+  sharedTimer = null
+  stopSharedCardServer()
+}

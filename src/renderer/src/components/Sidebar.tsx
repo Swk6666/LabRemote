@@ -3,7 +3,7 @@ import { AppIcon, Icon, Tile } from './ui'
 import { formatTime } from '../api'
 import { hostStatus, visibleHosts } from '../hostStatus'
 import { isActive, summary } from './Transfers'
-import { OS_LABEL } from '../../../shared/types'
+import { OS_LABEL, type HostConfig } from '../../../shared/types'
 
 /** 侧边栏主机图标的颜色：按 id 固定一种，多台主机时容易区分 */
 const AVATAR_COLORS = ['blue', 'indigo', 'teal', 'purple', 'orange', 'pink', 'green']
@@ -16,67 +16,108 @@ function avatarColor(id: string): string {
 export function Sidebar() {
   const { config, probes, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers } = useApp()
   const activeCount = transfers.filter(isActive).length
-  const shared = !!settings.shareDevice && config.hosts.some((h) => h.deviceId && h.deviceId === settings.deviceId)
+  const shared = !!settings.shareDevice && config.hosts.some((h) => h.deviceId && h.deviceId === settings.deviceId && !h.isSharedHost && !h.sharedGroupId)
+  const sharedGroups = config.sharedGroups ?? []
+  const groupIds = new Set(sharedGroups.map((g) => g.id))
+  const allVisible = visibleHosts(config.hosts, settings.deviceId)
+  const personalHosts = allVisible.filter((h) => !h.isSharedHost && !h.sharedGroupId)
+  const ungroupedShared = allVisible.filter((h) => (h.isSharedHost || h.sharedGroupId) && (!h.sharedGroupId || !groupIds.has(h.sharedGroupId)))
+  const hasSharedSections = sharedGroups.length > 0 || ungroupedShared.length > 0
+
+  const renderHost = (h: HostConfig) => {
+    const p = probes[h.id]
+    const st = hostStatus(h, p)
+    const scanning = discovery[h.id]?.status === 'scanning'
+    const dot = scanning ? 'warn pulse' : st.mismatch ? 'bad' : !p ? 'unknown' : st.online ? (st.fallback ? 'alt' : 'on') : 'off'
+    const dotTitle = scanning
+      ? '正在按主机指纹查找新 IP'
+      : st.mismatch
+        ? '这个 IP 上现在是另一台机器'
+        : st.online
+          ? `${st.route && st.route.kind !== 'lan' ? st.route.label : '直连'} · 延迟 ${st.latency} ms${p?.sunshineBusy ? ' · 桌面正被占用' : ''}`
+          : p
+            ? '所有线路都连不上'
+            : '检测中'
+    return (
+      <div
+        key={h.id}
+        className={`host-item ${selectedHostId === h.id ? 'active' : ''}`}
+        onClick={() => selectHost(h.id)}
+        onDoubleClick={() => editHost(h)}
+      >
+        <span className="host-avatar">
+          <Tile icon={h.moonlight.enabled ? 'monitor' : 'server'} color={avatarColor(h.id)} size={15} />
+          <span className={`status-dot ${dot}`} title={dotTitle} />
+        </span>
+        <div className="host-text">
+          <div className="host-name">{h.name}</div>
+          <div className="host-addr">
+            {scanning ? (
+              '正在查找新 IP…'
+            ) : (
+              <>
+                {h.username ? `${h.username}@` : ''}
+                {h.host || '未设置地址'}
+                {h.port && h.port !== 22 ? `:${h.port}` : ''}
+                {h.os && h.os !== 'linux' ? ` · ${OS_LABEL[h.os]}` : ''}
+                {p?.sunshineBusy ? ' · 桌面占用' : ''}
+              </>
+            )}
+          </div>
+        </div>
+        <button
+          className="btn ghost small icon-only host-edit"
+          title="编辑"
+          onClick={(e) => {
+            e.stopPropagation()
+            editHost(h)
+          }}
+        >
+          <Icon name="edit" size={13} />
+        </button>
+      </div>
+    )
+  }
+
   return (
     <aside className="sidebar">
       <div className="brand">
         <AppIcon size={26} />
         LabRemote
       </div>
-      <div className="side-section">主机</div>
       <div className="host-list">
-        {visibleHosts(config.hosts, settings.deviceId).map((h) => {
-          const p = probes[h.id]
-          const st = hostStatus(h, p)
-          const scanning = discovery[h.id]?.status === 'scanning'
-          const dot = scanning ? 'warn pulse' : st.mismatch ? 'bad' : !p ? 'unknown' : st.online ? (st.fallback ? 'alt' : 'on') : 'off'
-          const dotTitle = scanning
-            ? '正在按主机指纹查找新 IP'
-            : st.mismatch
-              ? '这个 IP 上现在是另一台机器'
-              : st.online
-                ? `${st.route && st.route.kind !== 'lan' ? st.route.label : '直连'} · 延迟 ${st.latency} ms`
-                : p
-                  ? '所有线路都连不上'
-                  : '检测中'
+        <div className="side-section" style={{ paddingLeft: 4 }}>
+          {hasSharedSections ? '我的设备' : '主机'}
+        </div>
+        {personalHosts.map(renderHost)}
+        {sharedGroups.map((g) => {
+          const items = allVisible.filter((h) => h.sharedGroupId === g.id)
           return (
-            <div
-              key={h.id}
-              className={`host-item ${selectedHostId === h.id ? 'active' : ''}`}
-              onClick={() => selectHost(h.id)}
-              onDoubleClick={() => editHost(h)}
-            >
-              <span className="host-avatar">
-                <Tile icon={h.moonlight.enabled ? 'monitor' : 'server'} color={avatarColor(h.id)} size={15} />
-                <span className={`status-dot ${dot}`} title={dotTitle} />
-              </span>
-              <div className="host-text">
-                <div className="host-name">{h.name}</div>
-                <div className="host-addr">
-                  {scanning ? (
-                    '正在查找新 IP…'
-                  ) : (
-                    <>
-                      {h.username ? `${h.username}@` : ''}
-                      {h.host || '未设置地址'}
-                      {h.os && h.os !== 'linux' ? ` · ${OS_LABEL[h.os]}` : ''}
-                    </>
-                  )}
-                </div>
+            <div key={g.id} style={{ marginTop: 10 }}>
+              <div className="side-section" style={{ paddingLeft: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className="flex1">{g.name}</span>
+                <span className="muted" style={{ fontSize: 10 }}>
+                  共享
+                </span>
               </div>
-              <button
-                className="btn ghost small icon-only host-edit"
-                title="编辑"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  editHost(h)
-                }}
-              >
-                <Icon name="edit" size={13} />
-              </button>
+              {items.length > 0 ? (
+                items.map(renderHost)
+              ) : (
+                <button className="btn ghost small" style={{ width: '100%', justifyContent: 'flex-start', opacity: 0.7 }} onClick={() => openSettings('device')}>
+                  <Icon name="refresh" size={12} /> 去扫描并接入公用机
+                </button>
+              )}
             </div>
           )
         })}
+        {ungroupedShared.length > 0 && (
+          <div style={{ marginTop: 10 }}>
+            <div className="side-section" style={{ paddingLeft: 4 }}>
+              共享主机
+            </div>
+            {ungroupedShared.map(renderHost)}
+          </div>
+        )}
         <button className="btn ghost add-host" onClick={() => editHost(null)}>
           <Icon name="plus" /> 添加主机
         </button>
@@ -95,8 +136,16 @@ export function Sidebar() {
         <button className="btn ghost side-btn" onClick={() => openSettings('device')}>
           <Icon name="monitor" />
           <span className="side-btn-text">
-            本机
-            <small>{shared ? '其他电脑可以控制这台' : config.inDeviceGroup ? '已加入我的设备' : '添加电脑 / 加入'}</small>
+            本机与分组
+            <small>
+              {settings.sharedHostServer
+                ? `公用机 · ${settings.sharedHostServer.groupName}`
+                : shared
+                  ? '其他电脑可以控制这台'
+                  : config.inDeviceGroup
+                    ? '已加入我的设备'
+                    : '添加电脑 / 共享组'}
+            </small>
           </span>
         </button>
         {(settings.syncDir || !config.inDeviceGroup) && (

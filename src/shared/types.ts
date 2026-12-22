@@ -99,6 +99,74 @@ export interface HostConfig {
    * 它的地址、主机指纹由那台电脑自己维护（IP 变了会自动更新），其他电脑不需要再记录线路
    */
   deviceId?: string
+  /**
+   * 所属共享分组 ID：留空表示属于个人私有的「我的设备」；非空对应某一个共享组（如「实验室公用机」）
+   */
+  sharedGroupId?: string
+  /**
+   * 公用共享主机标记：true 表示单向接入的实验室公用机（或公用机上的个人容器），
+   * 绝不向它推送个人同步信箱 ~/.labremote/sync.lrs，也不会从它拉取他人个人配置
+   */
+  isSharedHost?: boolean
+}
+
+/** 共享网络分组（脱敏，供界面显示；含密钥的完整版本仅保存在主进程 config.json） */
+export interface SharedGroupInfo {
+  id: string
+  name: string
+  /** 共享虚拟网段第三段（127..246），对应 10.126.<subnet>.0/24 */
+  subnet: number
+  /** 监听端口偏移（1..20），实际监听 11010 + portOffset */
+  portOffset: number
+  joinedAt: number
+}
+
+/** 本机作为「公用共享服务器」运行的配置与状态（不含共享组密钥） */
+export interface SharedHostServerInfo {
+  groupId: string
+  groupName: string
+  subnet: number
+  portOffset: number
+  displayName: string
+  defaultUsername?: string
+  sshPort: number
+  shareDesktop: boolean
+  running?: boolean
+  sharedIp?: string
+}
+
+/** 共享组内某台公用服务器广播的只读名片（严禁包含任何密码、私钥或个人配置） */
+export interface SharedHostCard {
+  groupId: string
+  groupName: string
+  deviceId: string
+  name: string
+  os: HostOS
+  hostname: string
+  defaultUsername?: string
+  sshPort: number
+  hostKeyFingerprint?: string
+  hostKey?: string
+  lanIp?: string
+  sharedIp: string
+  ipv6?: string
+  sunshineInstalled: boolean
+  sunshineRunning: boolean
+  sunshineBusy: boolean
+  updatedAt: number
+  /** 本机列表里是否已经接入了这台公用机 */
+  alreadyAdopted?: boolean
+  adoptedHostId?: string
+}
+
+/** 单个共享 EasyTier 虚拟网络的实时状态 */
+export interface SharedMeshStatus {
+  groupId: string
+  instanceName: string
+  running: boolean
+  ip?: string
+  hostname?: string
+  peers?: { ipv4: string; hostname: string; cost: string; latencyMs?: number }[]
 }
 
 export interface SshKeyInfo {
@@ -122,6 +190,8 @@ export interface PublicConfig {
   passphraseEnabled?: boolean
   /** 可选：自定义 EasyTier 引导/中继节点列表（为空则用内置国内公共节点，随配置同步） */
   meshPeers?: string[]
+  /** 已加入的共享组列表（例如「实验室公用机」；随个人配置同步给自己的其他设备，但不含任何密钥明文） */
+  sharedGroups?: SharedGroupInfo[]
 }
 
 /** 只属于本机、不参与同步的设置 */
@@ -152,6 +222,8 @@ export interface LocalSettings {
   streamBall?: boolean
   /** 悬浮球停在屏幕哪一边、离顶部多远（0 顶部 ~ 1 底部） */
   streamBallPos?: { side: 'left' | 'right'; y: number }
+  /** 本机是否作为公用共享服务器运行（脱敏信息） */
+  sharedHostServer?: SharedHostServerInfo
 }
 
 /** 悬浮球里能直接改的串流设置（改完自动重新连接） */
@@ -324,6 +396,8 @@ export interface LocalEasyTierStatus {
   /** 当前本机 EasyTier 配置是否已使用「我的设备」统一派生网络（新电脑一键即可互通） */
   groupMatched?: boolean
   peers?: { ipv4: string; hostname: string; cost: string; latencyMs?: number }[]
+  /** 已接入的共享组 EasyTier 实例状态（双网隔离，独立虚拟网卡与网段） */
+  sharedMeshes?: SharedMeshStatus[]
 }
 
 /** EasyTier 中继自动择优 / 热切换结果 */
@@ -381,6 +455,8 @@ export interface LocalDevice {
   addresses: { kind: RouteKind; address: string; iface: string }[]
   /** 用来登录这台电脑的密钥（同步配置里的） */
   keyName?: string
+  /** 本机作为公用共享服务器运行时的状态 */
+  sharedServer?: SharedHostServerInfo
 }
 
 export type Appearance = 'system' | 'light' | 'dark'
@@ -430,6 +506,8 @@ export interface ProbeResult {
   /** 当前选用线路的耗时；null 表示所有线路都不通 */
   ssh: number | null
   sunshine: number | null
+  /** Sunshine 当前是否已有客户端正在串流桌面（来自 47989 /serverinfo，零密码开销） */
+  sunshineBusy?: boolean
   checkedAt: number
   /** 这次检测的主地址（检测期间地址可能被改掉） */
   address?: string

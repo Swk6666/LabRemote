@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import { homedir, networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { HostOS, LocalEasyTierStatus, LocalProxyTunStatus, LocalTailscaleStatus, TailscalePeerInfo } from '../shared/types'
+import type { HostOS, LocalEasyTierStatus, LocalProxyTunStatus, LocalTailscaleStatus, SharedMeshStatus, TailscalePeerInfo } from '../shared/types'
 import { tcpProbe } from './tcp'
 
 /** EasyTier 国内公共中继与国内 STUN 直连 IP：在系统路由表层直接绕过代理 TUN，避免额外延迟与 UDP 打洞端口被随机化 */
@@ -176,8 +176,30 @@ export async function findEasyTierCli(): Promise<string | null> {
   return which('easytier-cli')
 }
 
-/** 纯解析函数：解析 `easytier-cli node` 和 `easytier-cli peer` 的表格输出 */
-export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<LocalEasyTierStatus, 'installed'> {
+function splitEasyTierSections(text: string): Map<string, string> {
+  const sections = new Map<string, string>()
+  const headerRe = /^==\s+(\S+)\s+\([^)]+\)\s+==\s*$/gm
+  const matches = [...text.matchAll(headerRe)]
+  if (!matches.length) {
+    sections.set('default', text)
+    return sections
+  }
+  for (let i = 0; i < matches.length; i++) {
+    const m = matches[i]
+    const name = m[1]
+    const start = (m.index ?? 0) + m[0].length
+    const end = i + 1 < matches.length ? (matches[i + 1].index ?? text.length) : text.length
+    sections.set(name, text.slice(start, end))
+  }
+  return sections
+}
+
+function parseSingleNodeAndPeer(nodeOut: string, peerOut: string): {
+  running: boolean
+  ip?: string
+  hostname?: string
+  peers: NonNullable<LocalEasyTierStatus['peers']>
+} {
   const ip = /\|\s*Virtual IP\s*\|\s*(\d+\.\d+\.\d+\.\d+)/i.exec(nodeOut)?.[1]
   const hostname = /\|\s*Hostname\s*\|\s*([^\s|]+)/i.exec(nodeOut)?.[1]
   const peers: NonNullable<LocalEasyTierStatus['peers']> = []
@@ -198,7 +220,63 @@ export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<Loc
       latencyMs: Number.isFinite(lat) ? Math.round(lat * 10) / 10 : undefined
     })
   }
-  return { running: !!ip, ip, hostname, peers: peers.length ? peers : undefined }
+  return { running: !!ip, ip, hostname, peers }
+}
+
+/** 纯解析函数：解析 `easytier-cli node` 和 `easytier-cli peer` 的单实例 / 多实例表格输出 */
+export function parseEasyTierOutputs(nodeOut: string, peerOut: string): Omit<LocalEasyTierStatus, 'installed'> {
+  const nodeSecs = splitEasyTierSections(nodeOut)
+  const peerSecs = splitEasyTierSections(peerOut)
+  const names = new Set([...nodeSecs.keys(), ...peerSecs.keys()])
+
+  let personal: ReturnType<typeof parseSingleNodeAndPeer> | null = null
+  const sharedMeshes: SharedMeshStatus[] = []
+  const peerByIp = new Map<string, NonNullable<LocalEasyTierStatus['peers']>[number]>()
+
+  for (const name of names) {
+    const parsed = parseSingleNodeAndPeer(nodeSecs.get(name) ?? '', peerSecs.get(name) ?? '')
+    for (const p of parsed.peers) {
+      const prev = peerByIp.get(p.ipv4)
+      if (!prev || (p.latencyMs !== undefined && (prev.latencyMs === undefined || p.latencyMs < prev.latencyMs))) {
+        peerByIp.set(p.ipv4, p)
+      }
+    }
+    if (name.startsWith('shared-')) {
+      sharedMeshes.push({
+        groupId: name.slice('shared-'.length),
+        instanceName: name,
+        running: parsed.running,
+        ip: parsed.ip,
+        hostname: parsed.hostname,
+        peers: parsed.peers.length ? parsed.peers : undefined
+      })
+    } else if (!personal || name === 'personal') {
+      personal = parsed
+    }
+  }
+
+  const allPeers = [...peerByIp.values()]
+  const running = !!(personal?.running || sharedMeshes.some((m) => m.running))
+  return {
+    running,
+    ip: personal?.ip,
+    hostname: personal?.hostname,
+    peers: allPeers.length ? allPeers : undefined,
+    sharedMeshes: sharedMeshes.length ? sharedMeshes : undefined
+  }
+}
+
+/** 仅读取「个人设备组」实例（personal 或旧单实例）的虚拟 IP 与对端列表，严格隔离共享网络 */
+export async function getPersonalEasyTierPeers(force = false): Promise<{ ip?: string; peers: NonNullable<LocalEasyTierStatus['peers']> }> {
+  const cli = await findEasyTierCli()
+  if (!cli) return { peers: [] }
+  const status = await getEasyTierStatus(force).catch(() => null)
+  if (!status?.running || !status.ip) return { peers: [] }
+  if (!status.sharedMeshes?.length) return { ip: status.ip, peers: status.peers ?? [] }
+  const [n, pRes] = await Promise.all([run(cli, ['-n', 'personal', 'node'], 3000), run(cli, ['-n', 'personal', 'peer'], 3000)])
+  if (n.code !== 0) return { ip: status.ip, peers: [] }
+  const parsed = parseSingleNodeAndPeer(n.stdout, pRes.code === 0 ? pRes.stdout : '')
+  return { ip: parsed.ip, peers: parsed.peers }
 }
 
 let etCache: { at: number; status: LocalEasyTierStatus } | null = null

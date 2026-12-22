@@ -47,10 +47,10 @@ export function deviceId(): string {
   return id
 }
 
-/** 本机在「我的设备」里对应的主机 */
+/** 本机在「我的设备」里对应的个人主机（排除共享组里的公用主机条目） */
 export function ownHost(): HostConfig | undefined {
   const id = store.getSettings().deviceId
-  return id ? store.getFull().hosts.find((h) => h.deviceId === id) : undefined
+  return id ? store.getFull().hosts.find((h) => h.deviceId === id && !h.isSharedHost && !h.sharedGroupId) : undefined
 }
 
 /** 本机 SSH 服务的端口（测试时可以用环境变量改） */
@@ -152,7 +152,7 @@ function keyType(key: Buffer): string {
 }
 
 /** 读本机 SSH 服务的主机公钥（只握手，不登录） */
-function localHostKey(port: number): Promise<{ fingerprint: string; hostKey: string } | null> {
+export function localHostKey(port: number): Promise<{ fingerprint: string; hostKey: string } | null> {
   return new Promise((resolve) => {
     const c = new Client()
     let got: { fingerprint: string; hostKey: string } | null = null
@@ -1070,6 +1070,11 @@ export async function info(): Promise<LocalDevice> {
   const addresses: LocalDevice['addresses'] = []
   if (primary) addresses.push({ kind: 'lan', address: primary, iface: learn.v4.find((a) => a.address === primary)?.iface ?? '' })
   for (const r of routes) addresses.push({ kind: r.kind as RouteKind, address: r.address, iface: '' })
+  const srvCfg = store.getSettings().sharedHostServer
+  const srvMesh = srvCfg ? easytier?.sharedMeshes?.find((m) => m.groupId === srvCfg.groupId) : undefined
+  const sharedServer = srvCfg
+    ? { ...srvCfg, running: !!srvMesh?.running, sharedIp: srvMesh?.ip }
+    : undefined
   return {
     deviceId: id,
     os,
@@ -1093,7 +1098,8 @@ export async function info(): Promise<LocalDevice> {
     proxyTun,
     primary,
     addresses,
-    keyName: key?.name
+    keyName: key?.name,
+    sharedServer
   }
 }
 

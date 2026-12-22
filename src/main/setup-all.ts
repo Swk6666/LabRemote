@@ -192,7 +192,7 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
           message: `正在一次性完成系统配置（${actions.join(' + ')}），请在弹窗中输入一次系统密码…`
         })
 
-        const unitLocal = etPrep.needServiceStart ? await writeLinuxEasyTierUnit(etPrep.core, etPrep.cfgPath) : ''
+        const unitLocal = etPrep.needServiceStart ? await writeLinuxEasyTierUnit(etPrep.core, etPrep.cfgPath, etPrep.useConfigDir) : ''
         const sunErrFlag = join(tmpdir(), `labremote-sun-err-${process.pid}`)
         const scriptPath = join(tmpdir(), `labremote-setup-${process.pid}.sh`)
         const targetUser = userInfo().username
@@ -229,15 +229,16 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
             'systemctl restart easytier'
           )
         }
-        // UFW 开启时自动放行 EasyTier 虚拟网段内部的加密同步端口（和被控 SSH / Sunshine 串流端口）
+        // UFW 开启时自动放行 EasyTier 虚拟网段内部的加密同步端口（47995 仅限个人私网 10.126.126.0/24；47996 为共享只读名片端口）
         lines.push(
           'if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then',
           '  ufw allow from 10.126.126.0/24 to any port 47995 proto tcp >/dev/null 2>&1 || true',
+          '  ufw allow from 10.126.0.0/16 to any port 47996 proto tcp >/dev/null 2>&1 || true',
           ...(wantHost
             ? [
-                '  ufw allow from 10.126.126.0/24 to any port 22 proto tcp >/dev/null 2>&1 || true',
-                '  ufw allow from 10.126.126.0/24 to any port 47984:48010 proto tcp >/dev/null 2>&1 || true',
-                '  ufw allow from 10.126.126.0/24 to any port 47998:48010 proto udp >/dev/null 2>&1 || true'
+                '  ufw allow from 10.126.0.0/16 to any port 22 proto tcp >/dev/null 2>&1 || true',
+                '  ufw allow from 10.126.0.0/16 to any port 47984:48010 proto tcp >/dev/null 2>&1 || true',
+                '  ufw allow from 10.126.0.0/16 to any port 47998:48010 proto udp >/dev/null 2>&1 || true'
               ]
             : []),
           'fi'
@@ -268,7 +269,7 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
       const blocks: string[] = []
       const actions: string[] = []
       if (etPrep.needServiceStart) {
-        blocks.push(windowsEasyTierServiceSnippet(etPrep.core, etPrep.cfgPath))
+        blocks.push(windowsEasyTierServiceSnippet(etPrep.core, etPrep.cfgPath, etPrep.useConfigDir))
         actions.push('启动 EasyTier 自启服务')
       }
       if (wantHost && !sshUpBefore) {
@@ -317,7 +318,7 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
           phase: 'service',
           message: '正在启动 EasyTier 开机自启服务（请在弹窗里确认一次管理员密码）…'
         })
-        await installAndStartService(etPrep.core, etPrep.cfgPath)
+        await installAndStartService(etPrep.core, etPrep.cfgPath, etPrep.useConfigDir)
       }
       if (wantHost && !sshUpBefore) {
         await enableSsh().catch(() => {})

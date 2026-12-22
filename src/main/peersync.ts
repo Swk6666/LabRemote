@@ -173,12 +173,21 @@ export async function syncLocal(): Promise<Result> {
 }
 
 // ---------- 其他电脑的信箱 ----------
-/** 我的设备里的其他电脑（它们开启了被控制，有信箱） */
+/** 我的设备里的其他个人电脑（它们开启了被控制，有信箱）；严格排除公用共享主机，绝不向公用机同步个人配置与私钥 */
 export function peers(): HostConfig[] {
   const cfg = store.getFull()
   const me = store.getSettings().deviceId
   const removed = new Set(cfg.removedDevices ?? [])
-  return cfg.hosts.filter((h) => h.deviceId && h.deviceId !== me && !removed.has(h.deviceId) && h.auth === 'key' && !!h.keyId)
+  return cfg.hosts.filter(
+    (h) =>
+      h.deviceId &&
+      h.deviceId !== me &&
+      !h.isSharedHost &&
+      !h.sharedGroupId &&
+      !removed.has(h.deviceId) &&
+      h.auth === 'key' &&
+      !!h.keyId
+  )
 }
 
 /** 优先复用已有活跃连接或最近检测结论，避免每分钟对 22 端口制造未认证 TCP 断开触发 sshd 限流 */

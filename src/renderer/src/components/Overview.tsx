@@ -523,6 +523,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
   const [lastError, setLastError] = useState<string | null>(null)
   const [pin, setPin] = useState<string | null>(null)
   const sunshineUp = probes[host.id]?.sunshine != null
+  const sunshineBusy = !!probes[host.id]?.sunshineBusy
   const installer = useMoonlightInstall()
 
   useEffect(() => {
@@ -582,6 +583,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
       <div className="card-title">
         <Tile icon="monitor" color="indigo" /> Moonlight 远程桌面
         {running && <span className="pill ok">串流中</span>}
+        {!running && sunshineBusy && <span className="pill warn">桌面正被占用</span>}
       </div>
       {ml && !ml.found && (
         <div className="notice warn">
@@ -618,6 +620,13 @@ function MoonlightCard({ host }: { host: HostConfig }) {
           className="primary alt"
           disabled={ml?.found === false}
           onClick={async () => {
+            if (!running && sunshineBusy) {
+              const ok = await confirm(
+                `检测到当前已有人正在串流「${host.name}」的远程桌面，继续连接可能会把对方顶下线。仍要连接吗？`,
+                { title: '桌面正被占用', okText: '仍要连接' }
+              )
+              if (!ok) return
+            }
             setLastError(null)
             toast(await api.moonlight.stream(host.id, app), 'ok')
           }}

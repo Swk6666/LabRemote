@@ -30,8 +30,15 @@ export function HostView({ host }: { host: HostConfig }) {
   const installer = useMoonlightInstall()
   const [sub, setSub] = useState<Sub>('overview')
 
-  // 远程桌面：没装 Moonlight 就先装上（问一句），没配对的话主进程会自动配对
+  // 远程桌面：没装 Moonlight 就先装上（问一句），如果检测到桌面正被他人占用则先提醒防止误顶下线
   const openDesktop = async (): Promise<void> => {
+    if (probes[host.id]?.sunshineBusy) {
+      const ok = await confirm(
+        `检测到当前已有人正在串流「${host.name}」的远程桌面，继续连接可能会把对方顶下线。仍要连接吗？`,
+        { title: '桌面正被占用', okText: '仍要连接' }
+      )
+      if (!ok) return
+    }
     if (!(await api.moonlight.status()).found) {
       const ok = await confirm('这台电脑还没有装 Moonlight（远程桌面的客户端）。现在自动下载安装？要下载几十 MB，不需要管理员权限。', {
         title: '安装 Moonlight',
@@ -64,6 +71,7 @@ export function HostView({ host }: { host: HostConfig }) {
         <div className="host-head-info">
           <div className="host-title">
             {host.name}
+            {(host.isSharedHost || host.sharedGroupId) && <span className="pill info">公用机</span>}
             {mismatch ? (
               <span className="pill off" title="这个 IP 上现在是另一台机器">
                 IP 被占用
@@ -78,7 +86,14 @@ export function HostView({ host }: { host: HostConfig }) {
             )}
             {scanning && <span className="pill warn">正在查找新 IP…</span>}
             {host.moonlight.enabled && p && (
-              <span className={`pill ${p.sunshine != null ? 'ok' : 'off'}`}>{p.sunshine != null ? 'Sunshine 可用' : 'Sunshine 未响应'}</span>
+              <>
+                <span className={`pill ${p.sunshine != null ? 'ok' : 'off'}`}>{p.sunshine != null ? 'Sunshine 可用' : 'Sunshine 未响应'}</span>
+                {p.sunshine != null && p.sunshineBusy && (
+                  <span className="pill warn" title="检测到当前已有客户端正在串流这台机器的远程桌面">
+                    桌面正被占用
+                  </span>
+                )}
+              </>
             )}
           </div>
           <div className="host-sub">

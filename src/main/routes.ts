@@ -13,7 +13,7 @@
 import { EventEmitter } from 'node:events'
 import type { HostConfig, HostRoute, ProbeResult, RouteKind, RouteStatus } from '../shared/types'
 import { store } from './store'
-import { icmpPing, sshProbe, sunshineProbe } from './tcp'
+import { icmpPing, sshProbe, sunshineInspect } from './tcp'
 import { activeSharedTarget, exec, setRoutePlanner, sshEvents, type ConnectTarget } from './ssh'
 import { adoptIp, isIPv4, ipToInt, keyscan, lanIdentity, observe } from './discovery'
 import { getEasyTierStatus, getTailscaleOverviewFor } from './network-helper'
@@ -265,9 +265,30 @@ async function refreshLiveCached(hostId: string, cached: ProbeResult): Promise<P
     })
   )
   const nextActive = updatedRoutes.find((r) => r.id === active.id) ?? active
+  const h = (() => {
+    try {
+      return store.getHost(hostId)
+    } catch {
+      return null
+    }
+  })()
+  let sunLat = cached.sunshine
+  let sunBusy = cached.sunshineBusy
+  if (h?.moonlight.enabled) {
+    const target = streamAddressFor(h, nextActive)
+    if (target) {
+      const sunRes = await sunshineInspect(target, 47989, 1500).catch(() => null)
+      if (sunRes) {
+        sunLat = sunRes.latency
+        sunBusy = sunRes.busy
+      }
+    }
+  }
   const next: ProbeResult = {
     ...cached,
     ssh: nextActive.latency ?? cached.ssh,
+    sunshine: sunLat,
+    sunshineBusy: sunBusy,
     routes: updatedRoutes
   }
   lastProbeResults.set(hostId, next)
@@ -313,16 +334,17 @@ export async function probe(hostId: string, opts: { force?: boolean; depth?: num
   r.routes = statuses
 
   const tsRoute = statuses.find((s) => s.kind === 'tailscale')
-  const [sunshineLat, tsOverview] = await Promise.all([
+  const [sunInfo, tsOverview] = await Promise.all([
     h.moonlight.enabled
       ? (() => {
           const target = streamAddressFor(h, active)
-          return target ? sunshineProbe(target, 47989, PROBE_TIMEOUT) : Promise.resolve(null)
+          return target ? sunshineInspect(target, 47989, PROBE_TIMEOUT) : Promise.resolve(null)
         })()
       : Promise.resolve(null),
     tsRoute ? getTailscaleOverviewFor(tsRoute.address).catch(() => undefined) : Promise.resolve(undefined)
   ])
-  r.sunshine = sunshineLat
+  r.sunshine = sunInfo ? sunInfo.latency : null
+  r.sunshineBusy = sunInfo ? sunInfo.busy : false
   if (tsOverview) r.tailscale = tsOverview
   lastProbeResults.set(hostId, r)
   // 主地址不通、但别的线路能连上：读一下服务器现在的地址（IP 变了的话就地更新，不用扫描网段）

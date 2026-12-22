@@ -24,6 +24,7 @@ import * as netHelper from './network-helper'
 import * as mesh from './mesh-setup'
 import * as meshRelay from './mesh-relay'
 import * as setupAll from './setup-all'
+import * as sharedMesh from './shared-mesh'
 import * as overlay from './overlay'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -343,6 +344,41 @@ export function registerIpc(): void {
       syncRemote: opts?.syncRemote !== false
     })
   )
+
+  // ---- 共享分组与公用服务器 ----
+  handle('shared:joinGroup', (_e, opts: { name?: string; passphrase: string }) => sharedMesh.joinSharedGroup(opts))
+  handle('shared:leaveGroup', (_e, groupId: string, removeHosts?: boolean) => sharedMesh.leaveSharedGroup(groupId, !!removeHosts))
+  handle('shared:scan', (_e, groupId?: string) => sharedMesh.scanSharedGroups(groupId))
+  handle(
+    'shared:adoptHost',
+    (
+      _e,
+      opts: {
+        card: import('../shared/types').SharedHostCard
+        name?: string
+        username: string
+        port?: number
+        keyId?: string
+        deployPassword?: string
+      }
+    ) => sharedMesh.adoptSharedHost(opts)
+  )
+  handle(
+    'shared:enableServer',
+    (
+      _e,
+      opts: {
+        groupName?: string
+        passphrase: string
+        displayName?: string
+        defaultUsername?: string
+        sshPort?: number
+        shareDesktop?: boolean
+        installSunshine?: boolean
+      }
+    ) => sharedMesh.enableSharedServer(opts)
+  )
+  handle('shared:disableServer', () => sharedMesh.disableSharedServer())
 
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {

@@ -142,6 +142,14 @@ const api: Api = {
     optimizeRelays: call('device:optimizeRelays'),
     onMeshProgress: on('device:meshProgress')
   },
+  shared: {
+    joinGroup: call('shared:joinGroup'),
+    leaveGroup: call('shared:leaveGroup'),
+    scan: call('shared:scan'),
+    adoptHost: call('shared:adoptHost'),
+    enableServer: call('shared:enableServer'),
+    disableServer: call('shared:disableServer')
+  },
   forward: {
     list: call('forward:list'),
     start: call('forward:start'),

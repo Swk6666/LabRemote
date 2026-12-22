@@ -5,6 +5,7 @@ import { api, errMsg, formatBytes, formatTime } from '../api'
 import { useApp } from '../context'
 import { ROUTE_COLOR, ROUTE_ICON } from '../hostStatus'
 import { JoinPanel } from './SyncPanels'
+import { SharedGroupsCard } from './SharedGroupsCard'
 import { AsyncButton, Field, Icon, Spinner, Tile, useUi } from './ui'
 
 const KIND_LABEL: Partial<Record<RouteKind, string>> = {
@@ -521,6 +522,8 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
         )}
       </div>
 
+      <SharedGroupsCard device={d} onReload={load} />
+
       <div className="card">
         <div className="card-title">
           <Tile icon="info" color="indigo" /> 本机状态与单项修复
@@ -532,14 +535,20 @@ export function DeviceTab(_props: { goTab?: (tab: string) => void }) {
 
         <div className="device-checks">
           <Check
-            ok={!!et?.running && !!et.groupMatched}
+            ok={!!et?.running && (!!et.groupMatched || !!et.sharedMeshes?.some((m) => m.running))}
             warn={!et?.running}
             title="跨网直连（EasyTier）"
             detail={
               et?.running ? (
                 <>
-                  已在线{et.ip && <span className="mono"> · {et.ip}</span>}
-                  {!et.groupMatched && config.inDeviceGroup ? '（旧独立网络，建议点上方按钮统一到设备组）' : ''}
+                  已在线{et.ip && <span className="mono"> · 个人网 {et.ip}</span>}
+                  {et.sharedMeshes?.map((m) => (
+                    <span key={m.groupId} className="mono">
+                      {' '}
+                      · 共享网({m.groupId.slice(0, 6)}) {m.ip ?? '连接中'}
+                    </span>
+                  ))}
+                  {et.ip && !et.groupMatched && config.inDeviceGroup ? '（旧独立网络，建议点上方按钮统一到设备组）' : ''}
                   {et.peers?.length
                     ? ` · 已连 ${et.peers.map((x) => `${x.hostname}(${x.cost}${x.latencyMs != null ? ` ${x.latencyMs}ms` : ''})`).join('、')}`
                     : ' · 国内 P2P 加密直连'}

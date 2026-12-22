@@ -8,6 +8,8 @@ import type {
   HostConfig,
   LocalSettings,
   PublicConfig,
+  SharedGroupInfo,
+  SharedHostServerInfo,
   Snippet,
   SshKeyInfo
 } from '../shared/types'
@@ -16,6 +18,15 @@ import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE } from '../shared/types'
 export interface SshKeyFull extends Omit<SshKeyInfo, 'hasPassphrase'> {
   privateKey: string
   passphrase?: string
+}
+
+export interface SharedGroupFull extends SharedGroupInfo {
+  /** 由共享口令经 scrypt 派生的 32 字节 base64 密钥（只用于共享 EasyTier 网络和只读名片校验） */
+  groupKey: string
+}
+
+export interface SharedHostServerFull extends Omit<SharedHostServerInfo, 'running' | 'sharedIp'> {
+  groupKey: string
 }
 
 export interface FullConfig {
@@ -38,14 +49,19 @@ export interface FullConfig {
   passphraseEnabled?: boolean
   /** 自定义 EasyTier 引导/中继节点列表（随配置同步；留空使用内置国内公共节点） */
   meshPeers?: string[]
+  /** 已加入的共享网络分组（如「实验室公用机」；随个人配置同步给自己的其他设备） */
+  sharedGroups?: SharedGroupFull[]
 }
 
-interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword'> {
+interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword' | 'sharedHostServer'> {
   syncPasswordEnc?: string
   syncPasswordPlain?: string
   /** 本机通过一键配置写入的 Sunshine 账号（未加入「我的设备」前先暂存在本机，开启共享时自动带入） */
   localSunshineCredsEnc?: string
   localSunshineCredsPlain?: string
+  /** 本机作为公用共享服务器的加密配置（含共享组密钥，绝不写入个人同步配置） */
+  sharedHostServerEnc?: string
+  sharedHostServerPlain?: string
   /** 上次同步时双方一致的 updatedAt */
   syncedUpdatedAt?: number
 }
@@ -147,7 +163,8 @@ class Store extends EventEmitter {
       globalSnippets: this.config.globalSnippets,
       inDeviceGroup: !!this.config.groupKey,
       passphraseEnabled: !!this.config.passphraseEnabled,
-      meshPeers: this.config.meshPeers
+      meshPeers: this.config.meshPeers,
+      sharedGroups: (this.config.sharedGroups ?? []).map(({ groupKey: _gk, ...g }) => g)
     }
   }
 
@@ -278,6 +295,37 @@ class Store extends EventEmitter {
     this.commit()
   }
 
+  // ---------- 共享分组（个人端加入的实验室公用机分组） ----------
+  getSharedGroups(): SharedGroupFull[] {
+    return this.config.sharedGroups ?? []
+  }
+
+  getSharedGroup(id: string): SharedGroupFull | undefined {
+    return (this.config.sharedGroups ?? []).find((g) => g.id === id)
+  }
+
+  upsertSharedGroup(group: SharedGroupFull): void {
+    const list = [...(this.config.sharedGroups ?? [])]
+    const idx = list.findIndex((g) => g.id === group.id)
+    if (idx >= 0) list[idx] = { ...list[idx], ...group }
+    else list.push(group)
+    this.config.sharedGroups = list
+    this.commit()
+  }
+
+  removeSharedGroup(id: string, removeHosts = false): void {
+    this.config.sharedGroups = (this.config.sharedGroups ?? []).filter((g) => g.id !== id)
+    if (!this.config.sharedGroups.length) delete this.config.sharedGroups
+    if (removeHosts) {
+      this.config.hosts = this.config.hosts.filter((h) => h.sharedGroupId !== id)
+    } else {
+      for (const h of this.config.hosts) {
+        if (h.sharedGroupId === id) delete h.sharedGroupId
+      }
+    }
+    this.commit()
+  }
+
   /** 用同步/导入的配置整体替换本地配置（先备份） */
   async replaceConfig(next: FullConfig, reason: 'sync-pull' | 'import'): Promise<void> {
     if (this.config.hosts.length || this.config.keys.length) {
@@ -303,10 +351,16 @@ class Store extends EventEmitter {
       syncPasswordPlain,
       localSunshineCredsEnc: _lse,
       localSunshineCredsPlain: _lsp,
+      sharedHostServerEnc: _shse,
+      sharedHostServerPlain: _shsp,
       syncedUpdatedAt: _s,
       ...rest
     } = this.settings
-    return { ...rest, hasSyncPassword: !!(syncPasswordEnc || syncPasswordPlain) }
+    const srv = this.getSharedHostServer()
+    const sharedHostServer: SharedHostServerInfo | undefined = srv
+      ? (({ groupKey: _gk, ...info }) => info)(srv)
+      : undefined
+    return { ...rest, hasSyncPassword: !!(syncPasswordEnc || syncPasswordPlain), sharedHostServer }
   }
 
   get syncedUpdatedAt(): number {
@@ -379,6 +433,56 @@ class Store extends EventEmitter {
       this.updateSettings({ localSunshineCredsPlain: raw, localSunshineCredsEnc: undefined })
     }
   }
+
+  getSharedHostServer(): SharedHostServerFull | undefined {
+    const s = this.settings
+    let raw: string | undefined
+    if (s.sharedHostServerEnc) {
+      try {
+        raw = safeStorage.decryptString(Buffer.from(s.sharedHostServerEnc, 'base64'))
+      } catch {
+        return undefined
+      }
+    } else {
+      raw = s.sharedHostServerPlain
+    }
+    if (!raw) return undefined
+    try {
+      const parsed = JSON.parse(raw) as Partial<SharedHostServerFull>
+      if (parsed.groupId && parsed.groupKey && parsed.subnet && parsed.portOffset) {
+        return {
+          groupId: parsed.groupId,
+          groupName: parsed.groupName || '实验室公用机',
+          groupKey: parsed.groupKey,
+          subnet: parsed.subnet,
+          portOffset: parsed.portOffset,
+          displayName: parsed.displayName || 'Shared Host',
+          defaultUsername: parsed.defaultUsername,
+          sshPort: parsed.sshPort || 22,
+          shareDesktop: parsed.shareDesktop !== false
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+    return undefined
+  }
+
+  setSharedHostServer(srv: SharedHostServerFull | null): void {
+    if (!srv) {
+      this.updateSettings({ sharedHostServerEnc: undefined, sharedHostServerPlain: undefined })
+      return
+    }
+    const raw = JSON.stringify(srv)
+    if (safeStorage.isEncryptionAvailable()) {
+      this.updateSettings({
+        sharedHostServerEnc: safeStorage.encryptString(raw).toString('base64'),
+        sharedHostServerPlain: undefined
+      })
+    } else {
+      this.updateSettings({ sharedHostServerPlain: raw, sharedHostServerEnc: undefined })
+    }
+  }
 }
 
 function maskHost(h: HostConfig): HostConfig {
@@ -403,6 +507,10 @@ export function normalizeConfig(c: Partial<FullConfig>): FullConfig {
   }))
   cfg.keys = cfg.keys ?? []
   cfg.globalSnippets = cfg.globalSnippets ?? []
+  if (Array.isArray(cfg.sharedGroups)) {
+    cfg.sharedGroups = cfg.sharedGroups.filter((g) => g && g.id && g.groupKey && g.subnet && g.portOffset)
+    if (!cfg.sharedGroups.length) delete cfg.sharedGroups
+  }
   return cfg
 }
 

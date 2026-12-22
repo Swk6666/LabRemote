@@ -124,19 +124,41 @@ export function sshProbe(host: string, port: number, timeoutMs = 2500, opts: Ssh
   })
 }
 
+export interface SunshineInspectResult {
+  latency: number
+  /** 当前是否已有客户端正在串流（基于 Sunshine /serverinfo 返回的 SUNSHINE_SERVER_BUSY / currentgame） */
+  busy: boolean
+}
+
+/** 纯解析函数：从 Sunshine HTTP /serverinfo 响应体判断桌面是否正被占用 */
+export function parseSunshineServerInfo(httpText: string): { ok: boolean; busy: boolean } {
+  if (!httpText.startsWith('HTTP/')) return { ok: false, busy: false }
+  const stateBusy = /<state>\s*SUNSHINE_SERVER_BUSY\s*<\/state>/i.test(httpText)
+  const gameMatch = /<currentgame>\s*([^<\s]+)\s*<\/currentgame>/i.exec(httpText)
+  const gameBusy = !!(gameMatch && gameMatch[1] !== '0')
+  return { ok: true, busy: stateBusy || gameBusy }
+}
+
 /**
- * Sunshine HTTP 端口探测（默认 47989）：发一个轻量的 GET /serverinfo，收到 HTTP/ 响应头才算连通。
- * 同样避免被代理软件的 gvisor TUN 误判为在线。
+ * Sunshine HTTP 端口探测（默认 47989）：发一个轻量的 GET /serverinfo，收到 HTTP/ 响应头才算连通，
+ * 并顺手解析 <state>SUNSHINE_SERVER_BUSY</state> / <currentgame> 判断远程桌面是否正被他人占用（零密码开销）。
  */
-export function sunshineProbe(host: string, port = 47989, timeoutMs = 2500): Promise<number | null> {
+export function sunshineInspect(host: string, port = 47989, timeoutMs = 2500): Promise<SunshineInspectResult | null> {
   return new Promise((resolve) => {
     if (!host) return resolve(null)
     const start = Date.now()
     let settled = false
+    let firstByteMs: number | null = null
     let buf = ''
     const sock = net.connect({ host, port })
-    const timer = setTimeout(() => done(null), timeoutMs)
-    const done = (v: number | null): void => {
+    const timer = setTimeout(() => {
+      if (firstByteMs !== null && buf.startsWith('HTTP/')) {
+        done({ latency: firstByteMs, busy: parseSunshineServerInfo(buf).busy })
+      } else {
+        done(null)
+      }
+    }, timeoutMs)
+    const done = (v: SunshineInspectResult | null): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
@@ -147,12 +169,28 @@ export function sunshineProbe(host: string, port = 47989, timeoutMs = 2500): Pro
       sock.write('GET /serverinfo HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
     })
     sock.on('data', (chunk: Buffer) => {
+      if (firstByteMs === null) firstByteMs = Math.max(1, Date.now() - start)
       buf += chunk.toString('latin1')
-      if (buf.startsWith('HTTP/')) return done(Math.max(1, Date.now() - start))
-      if (buf.length >= 16) done(null)
+      if (buf.length >= 16 && !buf.startsWith('HTTP/')) return done(null)
+      if (/<\/root>/i.test(buf) || buf.length > 8192) {
+        const parsed = parseSunshineServerInfo(buf)
+        return done(parsed.ok ? { latency: firstByteMs, busy: parsed.busy } : null)
+      }
     })
-    sock.once('end', () => done(null))
-    sock.once('close', () => done(null))
+    sock.once('end', () => {
+      const parsed = parseSunshineServerInfo(buf)
+      done(parsed.ok && firstByteMs !== null ? { latency: firstByteMs, busy: parsed.busy } : null)
+    })
+    sock.once('close', () => {
+      const parsed = parseSunshineServerInfo(buf)
+      done(parsed.ok && firstByteMs !== null ? { latency: firstByteMs, busy: parsed.busy } : null)
+    })
     sock.once('error', () => done(null))
   })
+}
+
+/** 仅返回 Sunshine 延迟（毫秒），保留向后兼容签名 */
+export async function sunshineProbe(host: string, port = 47989, timeoutMs = 2500): Promise<number | null> {
+  const r = await sunshineInspect(host, port, timeoutMs)
+  return r ? r.latency : null
 }

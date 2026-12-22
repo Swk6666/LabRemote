@@ -47,6 +47,8 @@ interface RawPeer {
 
 export interface RelaySnapshot {
   cli: string
+  /** 多实例模式下的全部实例名（如 ['personal', 'shared-xxx']）；单实例模式为空数组 */
+  instances: string[]
   connectors: { uri: string; status: number }[]
   publicPeers: { hostname: string; latMs?: number; lossPct?: number; tunnel?: string }[]
   devicePeers: { ipv4: string; hostname: string; cost: string; latMs?: number; lossPct?: number }[]
@@ -91,37 +93,60 @@ export function isFakeOrPrivateIp(ip: string): boolean {
   )
 }
 
-/** 纯解析函数：解析 `easytier-cli -o json connector list` 与 `peer` 输出 */
+/** 兼容 EasyTier 单实例（扁平数组）与多实例（[{ instance_name, result: [...] }]）JSON 输出 */
+function unwrapMultiJson<T>(raw: unknown): { items: T[]; instances: string[] } {
+  if (!Array.isArray(raw)) return { items: [], instances: [] }
+  const first = raw[0] as Record<string, unknown> | undefined
+  if (first && typeof first === 'object' && typeof first.instance_name === 'string' && Array.isArray(first.result)) {
+    const instances: string[] = []
+    const items: T[] = []
+    for (const entry of raw as { instance_name?: string; result?: T[] }[]) {
+      if (entry.instance_name) instances.push(entry.instance_name)
+      if (Array.isArray(entry.result)) items.push(...entry.result)
+    }
+    return { items, instances }
+  }
+  return { items: raw as T[], instances: [] }
+}
+
+/** 纯解析函数：解析 `easytier-cli -o json connector list` 与 `peer` 输出（兼容单实例与多实例） */
 export function parseRelaySnapshot(cli: string, connJson: string, peerJson: string): RelaySnapshot {
-  const connectors: RelaySnapshot['connectors'] = []
+  const connByUri = new Map<string, number>()
+  const instSet = new Set<string>()
   try {
-    const arr = JSON.parse(connJson) as RawConnector[]
-    if (Array.isArray(arr)) {
-      for (const item of arr) {
-        const uri = typeof item?.url === 'string' ? item.url : item?.url?.url
-        if (uri) connectors.push({ uri: uri.trim(), status: typeof item.status === 'number' ? item.status : -1 })
-      }
+    const parsed = unwrapMultiJson<RawConnector>(JSON.parse(connJson))
+    for (const n of parsed.instances) instSet.add(n)
+    for (const item of parsed.items) {
+      const uri = typeof item?.url === 'string' ? item.url : item?.url?.url
+      if (!uri) continue
+      const clean = uri.trim()
+      const st = typeof item.status === 'number' ? item.status : -1
+      const prev = connByUri.get(clean)
+      if (prev === undefined || (prev !== 0 && st === 0)) connByUri.set(clean, st)
     }
   } catch {
     /* ignore */
   }
+  const connectors: RelaySnapshot['connectors'] = [...connByUri.entries()].map(([uri, status]) => ({ uri, status }))
 
-  const publicPeers: RelaySnapshot['publicPeers'] = []
-  const devicePeers: RelaySnapshot['devicePeers'] = []
+  const pubByHost = new Map<string, RelaySnapshot['publicPeers'][number]>()
+  const devByIp = new Map<string, RelaySnapshot['devicePeers'][number]>()
   try {
-    const arr = JSON.parse(peerJson) as RawPeer[]
-    if (Array.isArray(arr)) {
-      for (const p of arr) {
-        const cost = (p.cost ?? '').trim()
-        if (cost.toLowerCase() === 'local') continue
-        const ip = (p.ipv4 ?? '').trim()
-        const host = (p.hostname ?? '').trim()
-        const latMs = parseNum(p.lat_ms)
-        const lossPct = parseNum(p.loss_rate)
-        if (!ip || /^PublicServer_/i.test(host)) {
-          if (host) publicPeers.push({ hostname: host, latMs, lossPct, tunnel: p.tunnel_proto || undefined })
-        } else {
-          devicePeers.push({ ipv4: ip, hostname: host, cost, latMs, lossPct })
+    const parsed = unwrapMultiJson<RawPeer>(JSON.parse(peerJson))
+    for (const n of parsed.instances) instSet.add(n)
+    for (const p of parsed.items) {
+      const cost = (p.cost ?? '').trim()
+      if (cost.toLowerCase() === 'local') continue
+      const ip = (p.ipv4 ?? '').trim()
+      const host = (p.hostname ?? '').trim()
+      const latMs = parseNum(p.lat_ms)
+      const lossPct = parseNum(p.loss_rate)
+      if (!ip || /^PublicServer_/i.test(host)) {
+        if (host && !pubByHost.has(host)) pubByHost.set(host, { hostname: host, latMs, lossPct, tunnel: p.tunnel_proto || undefined })
+      } else {
+        const prev = devByIp.get(ip)
+        if (!prev || (latMs !== undefined && (prev.latMs === undefined || latMs < prev.latMs))) {
+          devByIp.set(ip, { ipv4: ip, hostname: host, cost, latMs, lossPct })
         }
       }
     }
@@ -129,7 +154,20 @@ export function parseRelaySnapshot(cli: string, connJson: string, peerJson: stri
     /* ignore */
   }
 
-  return { cli, connectors, publicPeers, devicePeers }
+  return { cli, instances: [...instSet], connectors, publicPeers: [...pubByHost.values()], devicePeers: [...devByIp.values()] }
+}
+
+/** 对单实例或多实例 EasyTier 统一执行 connector 操作 */
+async function runConnectorOp(cli: string, instances: string[], subArgs: string[], timeoutMs = 4000): Promise<boolean> {
+  if (instances.length <= 1) {
+    return (await runCli(cli, subArgs, timeoutMs)).code === 0
+  }
+  let anyOk = false
+  for (const name of instances) {
+    const r = await runCli(cli, ['-n', name, ...subArgs], timeoutMs)
+    if (r.code === 0) anyOk = true
+  }
+  return anyOk
 }
 
 /** 读取当前 EasyTier 的连接器与节点延迟/丢包快照 */
@@ -235,7 +273,7 @@ export function physicalNetFingerprint(ifs = networkInterfaces()): string {
       if (a.internal) continue
       const ip = a.address.split('%')[0]
       if (a.family === 'IPv4') {
-        if (/^(127\.|169\.254\.|198\.(18|19)\.|10\.126\.126\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)) continue
+        if (/^(127\.|169\.254\.|198\.(18|19)\.|10\.126\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)) continue
         addrs.push(`${name}:4:${ip}`)
       } else if (a.family === 'IPv6') {
         if (/^(::1|fe80:|fd7a:115c:|fdfe:dcba:)/i.test(ip)) continue
@@ -273,7 +311,9 @@ async function syncRelaysToReachableHosts(addUris: string[], removeUris: string[
   if (!safeAdd.length && !safeRm.length) return []
   const synced: string[] = []
   const myDevId = store.getSettings().deviceId
-  const hosts = store.getFull().hosts.filter((h) => h.deviceId !== myDevId && h.os !== 'windows' && !!activeRoute(h.id))
+  const hosts = store
+    .getFull()
+    .hosts.filter((h) => h.deviceId !== myDevId && !h.isSharedHost && !h.sharedGroupId && h.os !== 'windows' && !!activeRoute(h.id))
   const addCmds = safeAdd.map((u) => `"$ET" connector add '${u}' >/dev/null 2>&1 || true`).join('\n')
   const rmCmds = safeRm.map((u) => `"$ET" connector remove '${u}' >/dev/null 2>&1 || true`).join('\n')
   const script = `ET=$(command -v easytier-cli 2>/dev/null || ls "$HOME/.local/easytier/easytier-cli" /usr/local/bin/easytier-cli /usr/bin/easytier-cli 2>/dev/null | head -n 1)
@@ -360,11 +400,12 @@ async function doOptimizeRelays(opts: OptimizeRelaysOptions): Promise<EasyTierRe
   const removed: string[] = []
   let cycled = false
 
+  const instances = snap0.instances
+
   // 1. 先热加入缺失的优质中继（保证新中继先连上，再清理旧中继，全程不断网）
   for (const uri of desired) {
     if (!curUris.has(uri)) {
-      const r = await runCli(cli, ['connector', 'add', uri], 4000)
-      if (r.code === 0) {
+      if (await runConnectorOp(cli, instances, ['connector', 'add', uri], 4000)) {
         added.push(uri)
         curUris.add(uri)
       }
@@ -376,9 +417,9 @@ async function doOptimizeRelays(opts: OptimizeRelaysOptions): Promise<EasyTierRe
   if (opts.forceCycle) {
     const toCycle = [...curUris].filter((u) => !added.includes(u))
     for (const uri of toCycle) {
-      await runCli(cli, ['connector', 'remove', uri], 3000)
+      await runConnectorOp(cli, instances, ['connector', 'remove', uri], 3000)
       await new Promise((r) => setTimeout(r, 600))
-      await runCli(cli, ['connector', 'add', uri], 4000)
+      await runConnectorOp(cli, instances, ['connector', 'add', uri], 4000)
       cycled = true
     }
     // 兜底核对：确保所有期望中继都在 connector list 中
@@ -387,7 +428,7 @@ async function doOptimizeRelays(opts: OptimizeRelaysOptions): Promise<EasyTierRe
       const present = new Set(checkAfter.connectors.map((c) => c.uri))
       for (const uri of desired) {
         if (!present.has(uri)) {
-          await runCli(cli, ['connector', 'add', uri], 4000)
+          await runConnectorOp(cli, instances, ['connector', 'add', uri], 4000)
         }
       }
     }
@@ -408,14 +449,12 @@ async function doOptimizeRelays(opts: OptimizeRelaysOptions): Promise<EasyTierRe
     const isLegacy = LEGACY_DEGRADED_RELAYS.includes(c.uri as (typeof LEGACY_DEGRADED_RELAYS)[number])
     const isDisconnected = c.status !== 0
     if (isLegacy && healthyPublicCount >= MIN_HEALTHY_RELAYS && activeLeft > MIN_HEALTHY_RELAYS) {
-      const r = await runCli(cli, ['connector', 'remove', c.uri], 3000)
-      if (r.code === 0) {
+      if (await runConnectorOp(cli, instances, ['connector', 'remove', c.uri], 3000)) {
         removed.push(c.uri)
         activeLeft--
       }
     } else if (isDisconnected && activeLeft >= MIN_HEALTHY_RELAYS && !corePool.includes(c.uri)) {
-      const r = await runCli(cli, ['connector', 'remove', c.uri], 3000)
-      if (r.code === 0) removed.push(c.uri)
+      if (await runConnectorOp(cli, instances, ['connector', 'remove', c.uri], 3000)) removed.push(c.uri)
     }
   }
 
