@@ -4,7 +4,7 @@
 import http from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { spawn } from 'node:child_process'
 
 interface CtlInfo {
@@ -70,14 +70,22 @@ function rpc<T = unknown>(ctl: CtlInfo, method: string, params: Record<string, u
 }
 
 function launchGui(): void {
+  // 命令行自己是带着 ELECTRON_RUN_AS_NODE=1 运行的，不能传下去：带着它启动的 LabRemote 会变成一个 Node 进程，不开窗口就退出了
+  const env = { ...process.env }
+  delete env['ELECTRON_RUN_AS_NODE']
+  let bin = process.execPath
+  let args: string[] = []
   if (process.platform === 'darwin') {
-    const p = spawn('open', ['-g', '-a', 'LabRemote'], { detached: true, stdio: 'ignore' })
-    p.unref()
-  } else if (process.platform === 'linux') {
-    const bin = existsSync('/opt/LabRemote/lab-remote') ? '/opt/LabRemote/lab-remote' : 'lab-remote'
-    const p = spawn(bin, [], { detached: true, stdio: 'ignore' })
-    p.unref()
+    bin = 'open'
+    args = ['-g', '-a', 'LabRemote']
+  } else if (!/lab-?remote/i.test(basename(bin))) {
+    // 不是用安装好的 LabRemote 运行的（例如直接用 node 执行这个脚本）
+    bin = existsSync('/opt/LabRemote/lab-remote') ? '/opt/LabRemote/lab-remote' : 'lab-remote'
   }
+  const p = spawn(bin, args, { detached: true, stdio: 'ignore', env })
+  // 找不到程序：不在这里报错，等不到它启动时会提示用户自己打开
+  p.on('error', () => {})
+  p.unref()
 }
 
 async function ensureCtl(autoLaunch: boolean): Promise<CtlInfo> {

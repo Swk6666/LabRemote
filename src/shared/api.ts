@@ -1,5 +1,6 @@
 // 预加载脚本暴露给界面的 API（window.api）
 import type {
+  BackgroundStatus,
   ActiveForward,
   ComposeProject,
   ConfigNotice,
@@ -26,6 +27,7 @@ import type {
   SftpEntry,
   SharedGroupInfo,
   SharedHostCard,
+  SharedKeyChange,
   SharedHostServerInfo,
   Snippet,
   SshKeyInfo,
@@ -35,6 +37,7 @@ import type {
   TermOpenOptions,
   TermOpenResult,
   TextEncodingName,
+  WriteTextResult,
   TmuxSession,
   TransferJob
 } from './types'
@@ -73,6 +76,8 @@ export interface Api {
     reorderHosts(ids: string[]): Promise<void>
     resetHostKey(id: string): Promise<void>
     setGlobalSnippets(s: Snippet[]): Promise<void>
+    /** 处理一处同步冲突；useOther：改用没用上的那份 */
+    resolveConflict(id: string, useOther: boolean): Promise<void>
     onChanged(cb: (c: PublicConfig) => void): Unsubscribe
   }
   keys: {
@@ -156,8 +161,8 @@ export interface Api {
     /** 弹出选择框选择本地保存目录，加入下载队列 */
     downloadDialog(hostId: string, remotePaths: string[]): Promise<EnqueueResult | null>
     readText(hostId: string, path: string): Promise<RemoteText>
-    /** encoding：读取时得到的编码 */
-    writeText(hostId: string, path: string, content: string, encoding: TextEncodingName): Promise<void>
+    /** encoding：读取时得到的编码。expected：读取时得到的 version，和服务器上现在的对不上就不保存；不填表示直接覆盖 */
+    writeText(hostId: string, path: string, content: string, encoding: TextEncodingName, expected?: string): Promise<WriteTextResult>
     /** 拖拽进窗口的本地文件的真实路径 */
     pathForFile(file: File): string
   }
@@ -276,6 +281,11 @@ export interface Api {
     }): Promise<{ server: SharedHostServerInfo; device: LocalDevice; message: string }>
     /** 关闭本机的公用共享服务器模式 */
     disableServer(): Promise<{ device: LocalDevice; message: string }>
+    /** 主机指纹和记录的不一样、等用户确认的公用机 */
+    keyChanges(): Promise<SharedKeyChange[]>
+    /** accept：确认是同一台，改用新指纹；fingerprint 是用户看到的那个新指纹 */
+    answerKeyChange(hostId: string, fingerprint: string, accept: boolean): Promise<void>
+    onKeyChanges(cb: (list: SharedKeyChange[]) => void): Unsubscribe
   }
   forward: {
     list(): Promise<ActiveForward[]>
@@ -353,5 +363,8 @@ export interface Api {
     openDataDir(): Promise<void>
     cliStatus(): Promise<{ installed: boolean; path?: string; inPath: boolean; command: string }>
     installCli(): Promise<{ path: string; inPath: boolean; message: string }>
+    /** 关掉窗口后留在托盘、登录后自动启动 */
+    background(): Promise<BackgroundStatus>
+    setBackground(patch: Partial<BackgroundStatus>): Promise<BackgroundStatus>
   }
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { randomBytes } from 'node:crypto'
 import { store, normalizeConfig, type FullConfig } from './store'
+import { mergeConfigs, stampChanges, withoutStamps } from './merge'
 import { bundleToText, decryptBundle, encryptBundle, textToBundle, type SyncBundle } from './crypto'
 import type { DeviceInvite, SyncSource } from '../shared/types'
 
@@ -20,24 +21,22 @@ function setStatus(message: string): void {
   syncEvents.emit('status', message)
 }
 
-async function makeBundle(password: string): Promise<SyncBundle> {
-  const cfg = store.getFull()
+async function makeBundle(password: string, cfg: FullConfig): Promise<SyncBundle> {
   return encryptBundle(JSON.stringify(cfg), password, cfg.updatedAt)
 }
 
 async function openBundle(bundle: SyncBundle, password: string): Promise<FullConfig> {
   const json = await decryptBundle(bundle, password)
-  const cfg = normalizeConfig(JSON.parse(json))
-  cfg.updatedAt = bundle.updatedAt || cfg.updatedAt
-  return cfg
+  const raw = JSON.parse(json) as FullConfig
+  return normalizeConfig({ ...raw, updatedAt: bundle.updatedAt || raw.updatedAt }, { id: bundle.device, name: bundle.device })
 }
 
 export async function exportToFile(path: string, password: string): Promise<void> {
-  await fs.writeFile(path, JSON.stringify(await makeBundle(password), null, 2), { mode: 0o600 })
+  await fs.writeFile(path, JSON.stringify(await makeBundle(password, withoutStamps(store.getFull())), null, 2), { mode: 0o600 })
 }
 
 export async function exportToText(password: string): Promise<string> {
-  return bundleToText(await makeBundle(password))
+  return bundleToText(await makeBundle(password, withoutStamps(store.getFull())))
 }
 
 async function readBundle(source: SyncSource): Promise<SyncBundle> {
@@ -48,18 +47,19 @@ async function readBundle(source: SyncSource): Promise<SyncBundle> {
   return text.trim().startsWith('LABREMOTE1:') ? textToBundle(text) : JSON.parse(text)
 }
 
-/** 导入配置并替换本地配置；如果来源是同步目录，会同时开启自动同步 */
+/** 导入配置并替换本地配置；如果来源是同步目录，就和本机的合并，并开启自动同步 */
 export async function importFrom(source: SyncSource, password: string, remember: boolean): Promise<{ hosts: number }> {
   const bundle = await readBundle(source)
   const cfg = await openBundle(bundle, password)
-  await store.replaceConfig(cfg, source.kind === 'dir' ? 'sync-pull' : 'import')
   if (source.kind === 'dir') {
+    store.applyRemote(cfg)
     store.updateSettings({ syncDir: source.dir, syncedUpdatedAt: cfg.updatedAt, autoSync: true })
     if (remember) store.setSyncPassword(password)
     startAutoSync()
     setStatus(`已从同步目录导入（来自 ${bundle.device}）`)
-  } else if (remember) {
-    store.setSyncPassword(password)
+  } else {
+    store.replaceConfig(cfg, 'import')
+    if (remember) store.setSyncPassword(password)
   }
   return { hosts: cfg.hosts.length }
 }
@@ -101,12 +101,14 @@ export interface JoinResult {
 }
 
 /**
- * 加入另一组设备时怎么合并：同一组（设备组密钥相同）就和同步一样，较新的为准；
+ * 加入另一组设备时怎么合并：同一组（设备组密钥相同）就和同步一样逐项合并；
  * 不同组时以邀请里的配置为主，本机原有的主机、密钥、命令片段都保留，不会丢
  */
 export function mergeForJoin(local: FullConfig, incoming: FullConfig): { cfg: FullConfig; kept: number; upToDate: boolean } {
   if (local.groupKey && local.groupKey === incoming.groupKey) {
-    return incoming.updatedAt > local.updatedAt ? { cfg: incoming, kept: 0, upToDate: false } : { cfg: local, kept: 0, upToDate: true }
+    const m = mergeConfigs(local, incoming, store.editor(), Date.now())
+    const theirs = new Set(incoming.hosts.map((h) => h.id))
+    return { cfg: m.cfg, kept: m.cfg.hosts.filter((h) => !theirs.has(h.id)).length, upToDate: !m.changed }
   }
   const removed = new Set([...(incoming.removedDevices ?? []), ...(local.removedDevices ?? [])])
   const sig = (h: { username: string; host: string; port: number }): string => `${h.username}@${h.host.trim().toLowerCase()}:${h.port || 22}`
@@ -119,21 +121,20 @@ export function mergeForJoin(local: FullConfig, incoming: FullConfig): { cfg: Fu
   const extraKeys = local.keys.filter((k) => !keyIds.has(k.id))
   const snippetIds = new Set(incoming.globalSnippets.map((s) => s.id))
   const extraSnippets = local.globalSnippets.filter((s) => !snippetIds.has(s.id))
-  const added = extraHosts.length + extraKeys.length + extraSnippets.length > 0
-  return {
-    cfg: {
-      ...incoming,
-      hosts: [...incoming.hosts, ...extraHosts],
-      keys: [...incoming.keys, ...extraKeys],
-      globalSnippets: [...incoming.globalSnippets, ...extraSnippets],
-      removedDevices: removed.size ? [...removed].slice(0, 50) : undefined,
-      groupKey: incoming.groupKey ?? local.groupKey,
-      // 合并进了本机的东西：作为最新版本发给其他电脑。原样接收时保留原来的版本时间，邀请发出后那台电脑又改过的话以它为准
-      updatedAt: added ? Math.max(Date.now(), incoming.updatedAt + 1, local.updatedAt + 1) : incoming.updatedAt
-    },
-    kept: extraHosts.length,
-    upToDate: false
+  const groupIds = new Set((incoming.sharedGroups ?? []).map((g) => g.id))
+  const groups = [...(incoming.sharedGroups ?? []), ...(local.sharedGroups ?? []).filter((g) => !groupIds.has(g.id))]
+  const cfg: FullConfig = {
+    ...incoming,
+    hosts: [...incoming.hosts, ...extraHosts],
+    keys: [...incoming.keys, ...extraKeys],
+    globalSnippets: [...incoming.globalSnippets, ...extraSnippets],
+    removedDevices: removed.size ? [...removed].slice(0, 50) : undefined,
+    sharedGroups: groups.length ? groups : undefined,
+    groupKey: incoming.groupKey ?? local.groupKey
   }
+  // 从本机合并进去的东西算现在加的，会发给其他电脑；邀请里的内容保留原来的时间，邀请发出后那台电脑又改过的话以它为准
+  if (stampChanges(cfg, store.editor(), Date.now())) cfg.updatedAt = Math.max(Date.now(), incoming.updatedAt + 1, local.updatedAt + 1)
+  return { cfg, kept: extraHosts.length, upToDate: false }
 }
 
 /** 新电脑粘贴邀请码加入我的设备（以前导出的配置码也行：第二个参数填当时的导出密码） */
@@ -151,11 +152,11 @@ export async function joinWithCode(text: string, secret: string): Promise<JoinRe
   }
   if (!incoming) throw new Error('配对码不对（以前的配置码要填导出时设的密码），或者邀请码没有复制完整')
   const r = mergeForJoin(store.getFull(), incoming)
-  if (!r.upToDate) await store.replaceConfig(r.cfg, 'sync-pull')
+  if (!r.upToDate) store.replaceConfig(r.cfg, 'sync-pull')
   return { hosts: store.getFull().hosts.length, kept: r.kept, upToDate: r.upToDate }
 }
 
-/** 与同步目录对比，较新的一方覆盖较旧的一方 */
+/** 和同步目录里的配置合并，再把合并后的写回去 */
 export async function syncNow(): Promise<string> {
   const settings = store.getSettings()
   const dir = settings.syncDir
@@ -167,7 +168,6 @@ export async function syncNow(): Promise<string> {
   busy = true
   try {
     const file = join(dir, SYNC_FILE)
-    const local = store.getFull()
     let remote: SyncBundle | null = null
     if (existsSync(file)) {
       try {
@@ -176,36 +176,40 @@ export async function syncNow(): Promise<string> {
         remote = null
       }
     }
-    if (remote && remote.updatedAt > local.updatedAt) {
-      const cfg = await openBundle(remote, password)
-      await store.replaceConfig(cfg, 'sync-pull')
-      store.updateSettings({ syncedUpdatedAt: cfg.updatedAt })
-      const msg = `已从同步目录拉取更新（来自 ${remote.device}）`
-      setStatus(msg)
-      return msg
+    const version = store.getFull().updatedAt
+    if (remote && remote.updatedAt === version && store.syncedUpdatedAt === version) return '已是最新'
+    let merged = { changed: false, push: true, conflicts: 0 }
+    // 目录里的就是本机上次写进去（或读过）的那份：没有新东西，不用解密，直接写新的
+    if (remote && !(remote.updatedAt === store.syncedUpdatedAt && version > remote.updatedAt)) {
+      merged = store.applyRemote(await openBundle(remote, password))
     }
-    if (!remote || local.updatedAt > remote.updatedAt) {
-      if (remote && store.syncedUpdatedAt && remote.updatedAt !== store.syncedUpdatedAt && remote.updatedAt > store.syncedUpdatedAt) {
-        // 两边都改过：以本机较新的为准，但把远端旧版本留个备份
-        await fs.copyFile(file, join(dir, `LabRemote.conflict-${remote.device}-${remote.updatedAt}.sync`)).catch(() => {})
-      }
-      const bundle = await makeBundle(password)
+    if (merged.push) {
+      const bundle = await makeBundle(password, store.getFull())
       const tmp = file + '.tmp'
       await fs.writeFile(tmp, JSON.stringify(bundle, null, 2))
       await fs.rename(tmp, file)
-      store.updateSettings({ syncedUpdatedAt: local.updatedAt })
-      const msg = '已推送本机配置到同步目录'
-      setStatus(msg)
-      return msg
-    }
-    store.updateSettings({ syncedUpdatedAt: local.updatedAt })
-    return '已是最新'
+      store.updateSettings({ syncedUpdatedAt: bundle.updatedAt })
+    } else store.updateSettings({ syncedUpdatedAt: remote!.updatedAt })
+    const msg = merged.conflicts
+      ? conflictMessage(remote!.device, merged.conflicts)
+      : merged.changed
+        ? `已从同步目录拉取更新（来自 ${remote!.device}）`
+        : merged.push
+          ? '已推送本机配置到同步目录'
+          : '已是最新'
+    setStatus(msg)
+    return msg
   } catch (e) {
     setStatus(`同步失败：${(e as Error).message}`)
     throw e
   } finally {
     busy = false
   }
+}
+
+/** 同步时发现冲突的说明（界面收到「已从…」开头的会提示用户） */
+export function conflictMessage(device: string, n: number): string {
+  return `已从「${device}」合并更新，有 ${n} 处两边都改过，先用了较新的：点左下角「同步冲突」查看`
 }
 
 export async function inspectDir(dir: string): Promise<{ exists: boolean; device?: string; updatedAt?: number }> {

@@ -12,8 +12,10 @@ import { notifyNetworkChanged, startRelayMonitor, stopRelayMonitor } from './mes
 import { dropAll, dropPersistentTerminals } from './ssh'
 import { clearSshBackoff } from './tcp'
 import { stopAll } from './forward'
+import { HIDDEN_ARG, hintStillRunning, initBackground, launchedHidden, staysInBackground, windowOpened } from './background'
 
 let mainWindow: BrowserWindow | null = null
+let quitting = false
 
 // 可通过环境变量指定数据目录（便携模式 / 测试用）
 if (process.env['LABREMOTE_USER_DATA']) app.setPath('userData', process.env['LABREMOTE_USER_DATA'])
@@ -63,12 +65,30 @@ function createWindow(): void {
   } else {
     void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
+  // 留在托盘：只是把窗口藏起来，打开着的终端、没保存的文件都还在
+  mainWindow.on('close', (e) => {
+    if (quitting || !staysInBackground()) return
+    e.preventDefault()
+    mainWindow?.hide()
+    hintStillRunning()
+  })
   mainWindow.on('closed', () => (mainWindow = null))
+  windowOpened()
+}
+
+/** 把主窗口叫到前面来；关掉了就重新打开 */
+function showMainWindow(): void {
+  if (!app.isReady()) return
+  if (!mainWindow) return createWindow()
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
 }
 
 function buildMenu(): void {
   const template: MenuItemConstructorOptions[] = [
-    ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
+    // 关窗口不一定退出（见 background.ts），桌面又没有托盘时，从这里退出（按 Alt 显示菜单）
+    process.platform === 'darwin' ? { role: 'appMenu' as const } : { label: '文件', submenu: [{ label: '退出 LabRemote', click: () => app.quit() }] },
     { role: 'editMenu' },
     {
       label: '视图',
@@ -91,14 +111,9 @@ function buildMenu(): void {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
-    } else if (app.isReady()) {
-      // 主窗口关了、但远程桌面的悬浮球还开着（程序还在运行）：再打开一次 LabRemote 就把主窗口开回来
-      createWindow()
-    }
+  // 已经在运行时又打开一次 LabRemote：把主窗口叫出来（登录后自动启动的那次不用）
+  app.on('second-instance', (_e, argv) => {
+    if (!argv.includes(HIDDEN_ARG)) showMainWindow()
   })
 
   app.whenReady().then(() => {
@@ -107,20 +122,14 @@ if (!app.requestSingleInstanceLock()) {
     store.on('settings-changed', applyAppearance)
     nativeTheme.on('updated', () => mainWindow?.setBackgroundColor(windowBackground()))
     registerIpc()
-    void startCliServer(() => {
-      if (mainWindow) {
-        if (mainWindow.isMinimized()) mainWindow.restore()
-        mainWindow.show()
-        mainWindow.focus()
-      } else if (app.isReady()) {
-        createWindow()
-      }
-    }).catch((e) => console.error('启动本地 CLI 服务失败', e))
+    void startCliServer(showMainWindow).catch((e) => console.error('启动本地 CLI 服务失败', e))
     initSync()
     startSharedMeshLoop()
     startRelayMonitor()
     buildMenu()
-    createWindow()
+    const hidden = launchedHidden()
+    initBackground({ show: showMainWindow, hidden })
+    if (!hidden) createWindow()
     // 睡眠唤醒后旧连接大多已失效，让 tmux 终端立即重连、EasyTier 立即刷新中继连接而不是等保活超时
     powerMonitor.on('resume', () => {
       clearSshBackoff()
@@ -136,7 +145,6 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   // 退出前先把传输进度写下来（最多等 2 秒），下次打开可以接着传
-  let quitting = false
   app.on('before-quit', (e) => {
     if (quitting) return
     quitting = true
@@ -153,6 +161,6 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit()
+    if (process.platform !== 'darwin' && !staysInBackground()) app.quit()
   })
 }

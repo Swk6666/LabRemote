@@ -2,8 +2,9 @@
 import { app, safeStorage } from 'electron'
 import { promises as fs, mkdirSync, readFileSync, existsSync, copyFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
+import { hostname } from 'node:os'
 import type {
   ConfigNotice,
   HostConfig,
@@ -15,6 +16,19 @@ import type {
   SshKeyInfo
 } from '../shared/types'
 import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE } from '../shared/types'
+import {
+  adoptStamps,
+  deviceTag,
+  mergeConfigs,
+  pruneConflicts,
+  publicConflicts,
+  settleConflict,
+  stampChanges,
+  stampDefaults,
+  type ConflictRecord,
+  type Editor,
+  type SyncMeta
+} from './merge'
 
 export interface SshKeyFull extends Omit<SshKeyInfo, 'hasPassphrase'> {
   privateKey: string
@@ -52,6 +66,10 @@ export interface FullConfig {
   meshPeers?: string[]
   /** 已加入的共享网络分组（如「实验室公用机」；随个人配置同步给自己的其他设备） */
   sharedGroups?: SharedGroupFull[]
+  /** 每一项是谁、什么时候改的（见 merge.ts）；经过 normalizeConfig 之后一定有 */
+  syncMeta?: SyncMeta
+  /** 同步时发现两边都改过的地方，等用户挑（随配置同步，在哪台电脑上处理都行） */
+  syncConflicts?: ConflictRecord[]
 }
 
 interface StoredSettings extends Omit<LocalSettings, 'hasSyncPassword' | 'sharedHostServer'> {
@@ -242,9 +260,23 @@ class Store extends EventEmitter {
     return this.writeChain
   }
 
-  /** 修改配置。silent=true 表示来自同步拉取，不再触发推送 */
+  /** 这台电脑在配置印记里的编号和名字 */
+  editor(): Editor {
+    let id = this.settings.deviceId
+    if (!id) {
+      id = randomUUID()
+      this.updateSettings({ deviceId: id })
+    }
+    return { id: deviceTag(id), name: hostname() }
+  }
+
+  /** 修改配置之后调用：给改过的地方盖印记、保存、通知。bump=false 表示不是在这台电脑上刚改的（来自同步），不更新版本 */
   private commit(opts: { bump?: boolean; reason?: string } = {}): void {
-    if (opts.bump !== false) this.config.updatedAt = Date.now()
+    const bump = opts.bump !== false
+    if (bump) pruneConflicts(this.config)
+    const changed = stampChanges(this.config, this.editor(), Date.now(), bump)
+    // 内容没有变化就不算新版本，免得其他电脑白白同步一次
+    if (bump && changed) this.config.updatedAt = Math.max(Date.now(), this.config.updatedAt + 1)
     void this.writeFile('config.json', this.wrap(this.config))
     this.snapshot()
     this.emit('config-changed', opts.reason ?? 'local')
@@ -264,7 +296,8 @@ class Store extends EventEmitter {
       inDeviceGroup: !!this.config.groupKey,
       passphraseEnabled: !!this.config.passphraseEnabled,
       meshPeers: this.config.meshPeers,
-      sharedGroups: (this.config.sharedGroups ?? []).map(({ groupKey: _gk, ...g }) => g)
+      sharedGroups: (this.config.sharedGroups ?? []).map(({ groupKey: _gk, ...g }) => g),
+      syncConflicts: publicConflicts(this.config, this.editor().id)
     }
   }
 
@@ -436,16 +469,52 @@ class Store extends EventEmitter {
     this.commit()
   }
 
-  /** 用同步/导入的配置整体替换本地配置（先备份） */
-  async replaceConfig(next: FullConfig, reason: 'sync-pull' | 'import'): Promise<void> {
-    if (this.config.hosts.length || this.config.keys.length) {
-      const name = `backups/config-${stamp(new Date())}.json`
-      await this.writeFile(name, this.wrap(this.config))
-      await this.pruneBackups('config-', 10)
-    }
+  /** 替换本地配置之前先留一份 */
+  private backup(): void {
+    if (!this.config.hosts.length && !this.config.keys.length) return
+    void this.writeFile(`backups/config-${stamp(new Date())}.json`, this.wrap(this.config)).then(() => this.pruneBackups('config-', 10))
+  }
+
+  /** 用导入的配置、加入别的设备组之后的配置整体替换本地配置（先备份） */
+  replaceConfig(next: FullConfig, reason: 'sync-pull' | 'import'): void {
+    this.backup()
+    const prev = this.config
     this.config = normalizeConfig(next)
-    // 导入时把时间戳更新为现在，使其成为最新版本；同步拉取则保持远端时间戳
-    this.commit({ bump: reason === 'import', reason })
+    if (reason === 'import' && (prev.hosts.length || prev.keys.length)) {
+      // 用户要用导入的这份：和原来不一样的地方都算现在改的，同步后其他电脑也跟着变
+      this.config.syncMeta = prev.syncMeta
+      this.config.updatedAt = Math.max(prev.updatedAt, this.config.updatedAt)
+      this.commit({ reason })
+    } else {
+      // 空的电脑上导入：里面的内容不是现在才改的，保持原来的时间，免得盖掉导出之后别的电脑上的修改
+      this.commit({ bump: false, reason })
+    }
+  }
+
+  /**
+   * 和另一台电脑（或同步目录里）的配置合并，见 merge.ts。
+   * changed：本机的内容变了；push：对方缺了一些东西，要把合并后的配置发给它；conflicts：新发现几处两边都改过的
+   */
+  applyRemote(remote: FullConfig): { changed: boolean; push: boolean; conflicts: number } {
+    const before = this.config
+    const r = mergeConfigs(before, remote, this.editor(), Date.now())
+    const push = !r.sameAsRemote || r.cfg.updatedAt !== remote.updatedAt
+    if (r.sameAsLocal && r.cfg.updatedAt === before.updatedAt) return { changed: false, push, conflicts: 0 }
+    if (r.changed) this.backup()
+    this.config = r.cfg
+    if (r.changed || r.conflicts) this.commit({ bump: false, reason: 'sync-pull' })
+    // 只是印记变了：存下来就行，不用惊动别的功能
+    else void this.writeFile('config.json', this.wrap(this.config))
+    return { changed: r.changed, push, conflicts: r.conflicts }
+  }
+
+  /** 用户处理了一处同步冲突；返回受影响的主机 */
+  resolveConflict(id: string, useOther: boolean): string | undefined {
+    const r = settleConflict(this.config, id, useOther)
+    this.config = r.cfg
+    if (r.deleteHost) this.deleteHost(r.deleteHost)
+    else this.commit()
+    return r.hostId
   }
 
   private async pruneBackups(prefix: string, keep: number): Promise<void> {
@@ -610,22 +679,26 @@ function maskHost(h: HostConfig): HostConfig {
   }
 }
 
-/** 补齐旧版本或外部导入配置中缺失的字段 */
-export function normalizeConfig(c: Partial<FullConfig>): FullConfig {
+/** 补齐旧版本或外部导入配置中缺失的字段、每一项的修改印记。from：这份配置来自哪台电脑（同步时才有） */
+export function normalizeConfig(c: Partial<FullConfig>, from?: Editor): FullConfig {
   const cfg: FullConfig = { ...emptyConfig(), ...c, version: 1 }
+  cfg.hosts = cfg.hosts ?? []
+  cfg.keys = cfg.keys ?? []
+  cfg.globalSnippets = cfg.globalSnippets ?? []
+  // 在补默认值之前看哪些地方被旧版本改过：补上的默认值不是谁改的
+  adoptStamps(cfg, from)
   const hostDefaults: Partial<HostConfig> = { port: 22, auth: 'key', dockerCmd: 'docker', tmux: true, autoDiscover: true, knownIps: [], routes: [], autoRoutes: true, forwards: [], snippets: [] }
-  cfg.hosts = (cfg.hosts ?? []).map((h) => ({
+  cfg.hosts = cfg.hosts.map((h) => ({
     ...hostDefaults,
     ...h,
     moonlight: { ...DEFAULT_MOONLIGHT, ...(h.moonlight ?? {}) },
     sunshine: { ...DEFAULT_SUNSHINE, ...(h.sunshine ?? {}) }
   }))
-  cfg.keys = cfg.keys ?? []
-  cfg.globalSnippets = cfg.globalSnippets ?? []
   if (Array.isArray(cfg.sharedGroups)) {
     cfg.sharedGroups = cfg.sharedGroups.filter((g) => g && g.id && g.groupKey && g.subnet && g.portOffset)
     if (!cfg.sharedGroups.length) delete cfg.sharedGroups
   }
+  stampDefaults(cfg)
   return cfg
 }
 

@@ -3,7 +3,7 @@ import type { HostConfig, HostRoute } from '../../../shared/types'
 import { emptyHost, newId } from '../../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Field, Icon, Modal, useGuardedClose, useUi } from './ui'
+import { AsyncButton, Field, Icon, isPort, Modal, NumberInput, useGuardedClose, useUi } from './ui'
 
 type Tab = 'basic' | 'auth' | 'desktop' | 'advanced'
 
@@ -47,9 +47,13 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
   const validate = (): string | null => {
     if (!draft.name.trim()) return '请填写名称'
     if (!draft.host.trim()) return '请填写服务器地址'
+    if (!isPort(draft.port)) return 'SSH 端口要在 1 ~ 65535 之间'
     if (!draft.username.trim()) return '请填写用户名'
+    const kbps = draft.moonlight.bitrate ?? 0
+    if (!(kbps >= 0 && kbps <= 500000)) return '远程桌面的码率要在 0 ~ 500000 之间，0 表示自动'
+    if (!isPort(draft.sunshine.webPort)) return 'Sunshine 的 Web 端口要在 1 ~ 65535 之间'
     for (const r of manualRoutes) {
-      if (r.port !== undefined && (!Number.isInteger(r.port) || r.port < 1 || r.port > 65535)) return `备用线路 ${r.address} 的端口不正确`
+      if (r.port !== undefined && !isPort(r.port)) return `备用线路 ${r.address} 的端口不正确`
     }
     return null
   }
@@ -166,7 +170,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
             <input className="input" value={draft.host} onChange={(e) => set({ host: e.target.value })} placeholder="10.x.x.x" />
           </Field>
           <Field label="SSH 端口">
-            <input className="input" type="number" value={draft.port} onChange={(e) => set({ port: Number(e.target.value) || 22 })} />
+            <NumberInput min={1} max={65535} value={draft.port} onChange={(n) => set({ port: n })} />
           </Field>
           <Field label="用户名">
             <input className="input" value={draft.username} onChange={(e) => set({ username: e.target.value })} placeholder="ubuntu 上的用户名" />
@@ -324,7 +328,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
                 </select>
               </Field>
               <Field label="码率 (Kbps)" hint="0 = 自动；校园网有线可以试 30000~80000">
-                <input className="input" type="number" value={draft.moonlight.bitrate ?? 0} onChange={(e) => setMoon({ bitrate: Number(e.target.value) || 0 })} />
+                <NumberInput min={0} max={500000} value={draft.moonlight.bitrate ?? 0} onChange={(n) => setMoon({ bitrate: n })} />
               </Field>
               <Field label="显示模式" hint={api.platform === 'darwin' ? 'Mac 上的全屏是原生全屏，远程桌面的悬浮球能显示在上面' : undefined}>
                 <select
@@ -375,7 +379,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
                 </div>
               </Field>
               <Field label="Web 端口">
-                <input className="input" type="number" value={draft.sunshine.webPort} onChange={(e) => setSun({ webPort: Number(e.target.value) || 47990 })} />
+                <NumberInput min={1} max={65535} value={draft.sunshine.webPort} onChange={(n) => setSun({ webPort: n })} />
               </Field>
               <Field label="重启 Sunshine 的命令">
                 <input className="input" value={draft.sunshine.restartCmd} onChange={(e) => setSun({ restartCmd: e.target.value })} />

@@ -46,7 +46,7 @@ export function verifyMeshBody(groupKey: string, header: string | undefined, bod
 }
 
 export interface MeshSyncHandlers {
-  onPulled?: (device: string) => void
+  onPulled?: (device: string, conflicts: number) => void
 }
 
 let server: http.Server | null = null
@@ -75,7 +75,7 @@ function readReqBody(req: http.IncomingMessage): Promise<string> {
   })
 }
 
-export function createMeshSyncHttpServer(onPulled?: (device: string) => void): http.Server {
+export function createMeshSyncHttpServer(onPulled?: MeshSyncHandlers['onPulled']): http.Server {
   return http.createServer(async (req, res) => {
     const groupKey = store.getFull().groupKey
     if (!groupKey) {
@@ -128,11 +128,9 @@ export function createMeshSyncHttpServer(onPulled?: (device: string) => void): h
     if (box) {
       try {
         const remoteCfg = openMailbox(box, groupKey)
-        if (box.updatedAt > store.getFull().updatedAt) {
-          await store.replaceConfig(remoteCfg, 'sync-pull')
-          applied = true
-          onPulled?.(box.device)
-        }
+        const r = store.applyRemote(remoteCfg)
+        applied = r.changed
+        if (r.changed || r.conflicts) onPulled?.(box.device, r.conflicts)
       } catch {
         res.writeHead(403)
         res.end()
@@ -184,7 +182,7 @@ export async function ensureMeshSyncServer(): Promise<string | null> {
   if (server && boundIp === ip) return ip
 
   stopMeshSyncServer()
-  const srv = createMeshSyncHttpServer((dev) => handlers.onPulled?.(dev))
+  const srv = createMeshSyncHttpServer((dev, conflicts) => handlers.onPulled?.(dev, conflicts))
   return new Promise((resolve) => {
     srv.once('error', () => {
       try {
@@ -259,9 +257,9 @@ export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<M
 
   try {
     const remoteCfg = openMailbox(box, groupKey)
-    if (box.updatedAt > store.getFull().updatedAt) {
-      await store.replaceConfig(remoteCfg, 'sync-pull')
-      handlers.onPulled?.(box.device)
+    const r = store.applyRemote(remoteCfg)
+    if (r.changed || r.conflicts) {
+      handlers.onPulled?.(box.device, r.conflicts)
       return 'pulled'
     }
   } catch {

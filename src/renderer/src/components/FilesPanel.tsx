@@ -25,6 +25,8 @@ interface Editing {
   raw: string
   /** null：认不出编码，只读 */
   encoding: TextEncodingName | null
+  /** 打开（或上次保存）时服务器上的内容是哪一版 */
+  version: string
 }
 
 const ENCODING_LABEL: Record<TextEncodingName, string | null> = {
@@ -94,17 +96,17 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
       if (await confirm(`${e.name} 比较大（${formatBytes(e.size)}），要下载到本机吗？`)) await download([e.path])
       return
     }
-    try {
-      const { text: raw, encoding } = await api.sftp.readText(host.id, e.path)
-      if (raw.includes('\u0000')) {
-        if (await confirm(`${e.name} 看起来是二进制文件，要下载到本机吗？`)) await download([e.path])
-        return
-      }
-      const text = toLf(raw)
-      setEditing({ path: e.path, text, original: text, raw, encoding })
-    } catch (err) {
-      toast(errMsg(err), 'error')
+    await openEditor(e.path).catch((err) => toast(errMsg(err), 'error'))
+  }
+
+  const openEditor = async (file: string): Promise<void> => {
+    const { text: raw, encoding, version } = await api.sftp.readText(host.id, file)
+    if (raw.includes('\u0000')) {
+      if (await confirm(`${file.split('/').pop()} 看起来是二进制文件，要下载到本机吗？`)) await download([file])
+      return
     }
+    const text = toLf(raw)
+    setEditing({ path: file, text, original: text, raw, encoding, version })
   }
 
   // 下载和上传都只是加入传输队列，进度显示在下面的「传输」区域
@@ -321,12 +323,33 @@ export function FilesPanel({ host, visible }: { host: HostConfig; visible: boole
                 className="primary"
                 disabled={!editing.encoding || editing.text === editing.original}
                 onClick={async () => {
-                  const { path: file, text, encoding } = editing
+                  const { path: file, text, encoding, version } = editing
                   if (!encoding) return
                   const raw = restoreEol(editing.raw, text)
-                  await api.sftp.writeText(host.id, file, raw, encoding)
+                  let r = await api.sftp.writeText(host.id, file, raw, encoding, version)
+                  if (r.status !== 'saved') {
+                    const changed = r.status === 'changed'
+                    const v = await choose(
+                      r.status === 'changed'
+                        ? `你打开之后，服务器上的这个文件又被改过（${formatTime(r.mtime)}），可能是别人或程序改的。你的修改还没有保存。`
+                        : '你打开之后，服务器上的这个文件被删掉或改名了。你的修改还没有保存。',
+                      {
+                        title: changed ? '文件被改过了' : '文件不在了',
+                        cancelText: '先不保存',
+                        choices: [
+                          ...(changed ? [{ value: 'reload', label: '放弃我的修改，重新打开' }] : []),
+                          { value: 'force', label: changed ? '用我的覆盖' : '重新创建并保存', className: changed ? 'danger' : 'primary' }
+                        ]
+                      }
+                    )
+                    if (v === 'reload') return openEditor(file)
+                    if (v !== 'force') return
+                    r = await api.sftp.writeText(host.id, file, raw, encoding)
+                    if (r.status !== 'saved') return
+                  }
+                  const saved = r.version
                   // 保存期间可能又改了几个字：只更新「已保存的内容」，不动正在编辑的
-                  setEditing((cur) => (cur?.path === file ? { ...cur, original: text, raw } : cur))
+                  setEditing((cur) => (cur?.path === file ? { ...cur, original: text, raw, version: saved } : cur))
                   toast('已保存', 'ok')
                 }}
               >

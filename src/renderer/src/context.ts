@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedKeyChange, TransferJob } from '../../shared/types'
 
 export interface OpenTermOptions {
   hostId: string
@@ -29,6 +29,9 @@ export interface AppState {
   /** 传输队列（所有主机） */
   transfers: TransferJob[]
   openTransfers: () => void
+  /** 主机指纹和记录的不一样、等用户确认的公用机 */
+  keyChanges: SharedKeyChange[]
+  openConflicts: () => void
   selectedHostId: string | null
   selectHost: (id: string) => void
   openTerminal: (o: OpenTermOptions) => void

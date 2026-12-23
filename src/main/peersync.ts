@@ -2,7 +2,7 @@
 // 每台「让其他电脑控制」的电脑上有一个同步信箱 ~/.labremote/sync.lrs，里面是用设备组密钥加密的整份配置。
 // 其他电脑通过 SSH（SFTP）读写这个文件：信箱里的更新就拉下来，本机的更新就写进去。
 // 被控电脑自己的 LabRemote 定时读本机的信箱，别的电脑写进来的修改它很快就能看到；
-// 它没开着时，信箱照样能被其他电脑读写，起到中转的作用。和同步目录一样，按 updatedAt 取较新的一份。
+// 它没开着时，信箱照样能被其他电脑读写，起到中转的作用。和同步目录一样，两边的修改逐项合并（见 merge.ts）。
 import { promises as fs } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,7 @@ import { activeSharedTarget, getShared, sshEvents } from './ssh'
 import { sshProbe } from './tcp'
 import { activeRoute, candidates } from './routes'
 import { ensureMeshSyncServer, setMeshSyncHandlers, syncMeshPeers } from './mesh-sync'
+import { conflictMessage } from './sync'
 
 export const MAILBOX_DIR = '.labremote'
 export const MAILBOX_FILE = 'sync.lrs'
@@ -99,9 +100,7 @@ export function openMailbox(box: Mailbox, groupKey: string): FullConfig {
   } catch {
     throw new Error('解不开：不是同一组设备的同步信箱，或者文件损坏')
   }
-  const cfg = normalizeConfig(JSON.parse(json))
-  cfg.updatedAt = box.updatedAt
-  return cfg
+  return normalizeConfig({ ...(JSON.parse(json) as FullConfig), updatedAt: box.updatedAt }, { id: box.deviceId ?? box.device, name: box.device })
 }
 
 /**
@@ -142,31 +141,28 @@ export async function syncLocal(): Promise<Result> {
     const st = await fs.stat(path).catch(() => null)
     if (st && st.mtimeMs === localSeen.mtimeMs && cfg.updatedAt === localSeen.updatedAt) return 'same'
     const box = parseMailbox(st ? await fs.readFile(path, 'utf8').catch(() => null) : null)
-    let readable = false
+    // 没有信箱、解不开（不是这一组的旧信箱，或者写坏了）：用本机的配置写一份
+    let merged = { changed: false, push: true, conflicts: 0 }
     if (box) {
       try {
-        const next = openMailbox(box, cfg.groupKey)
-        readable = true
-        if (box.updatedAt > cfg.updatedAt) {
-          await store.replaceConfig(next, 'sync-pull')
-          localSeen = { mtimeMs: st!.mtimeMs, updatedAt: next.updatedAt }
-          report(`已收到「${box.device}」的配置更新`)
-          return 'pulled'
-        }
+        const theirs = openMailbox(box, cfg.groupKey)
+        // 版本时间一样也要比内容：几台电脑的时钟不准时，不同的内容可能碰巧是同一个时间
+        merged = store.applyRemote(theirs)
       } catch (e) {
-        // 解不开（不是这一组的旧信箱，或者写坏了）：下面用本机的配置覆盖
         console.warn('本机同步信箱：', (e as Error).message)
       }
     }
     const now = store.getFull()
-    if (!box || !readable || box.updatedAt < now.updatedAt) {
+    if (merged.push) {
       await writeLocal(sealMailbox(now))
       const after = await fs.stat(path).catch(() => null)
       localSeen = { mtimeMs: after?.mtimeMs ?? -1, updatedAt: now.updatedAt }
-      return 'pushed'
+    } else localSeen = { mtimeMs: st?.mtimeMs ?? -1, updatedAt: now.updatedAt }
+    if (merged.changed || merged.conflicts) {
+      report(merged.conflicts ? conflictMessage(box!.device, merged.conflicts) : `已收到「${box!.device}」的配置更新`)
+      return 'pulled'
     }
-    localSeen = { mtimeMs: st?.mtimeMs ?? -1, updatedAt: now.updatedAt }
-    return 'same'
+    return merged.push ? 'pushed' : 'same'
   } finally {
     localBusy = false
   }
@@ -229,7 +225,7 @@ async function writeRemote(s: SFTPWrapper, text: string): Promise<void> {
 const lastPeerSync = new Map<string, number>()
 const peerBusy = new Set<string>()
 
-/** 和一台电脑的信箱核对：它的新就拉下来，本机的新就写过去 */
+/** 和一台电脑的信箱核对：把两边的修改合并，它缺的就写过去 */
 export async function syncPeer(h: HostConfig, client?: Client): Promise<Result> {
   const groupKey = store.getFull().groupKey
   if (!groupKey || peerBusy.has(h.id)) return 'skip'
@@ -239,27 +235,24 @@ export async function syncPeer(h: HostConfig, client?: Client): Promise<Result> 
   try {
     s = await sftpOf(client ?? (await getShared(h.id)))
     const box = parseMailbox(await readRemote(s))
-    const local = store.getFull()
-    let remoteCfg: FullConfig | null = null
+    let merged = { changed: false, push: true, conflicts: 0 }
     if (box) {
+      let theirs: FullConfig
       try {
-        remoteCfg = openMailbox(box, groupKey)
+        theirs = openMailbox(box, groupKey)
       } catch (e) {
         // 那台电脑的信箱不是这一组的：不去覆盖它，它自己的 LabRemote 会处理
         console.warn(`「${h.name}」的同步信箱：`, (e as Error).message)
         return 'foreign'
       }
+      merged = store.applyRemote(theirs)
     }
-    if (box && remoteCfg && box.updatedAt > local.updatedAt) {
-      await store.replaceConfig(remoteCfg, 'sync-pull')
-      report(`已从「${h.name}」同步了配置更新`)
+    if (merged.push) await writeRemote(s, sealMailbox(store.getFull()))
+    if (merged.changed || merged.conflicts) {
+      report(merged.conflicts ? conflictMessage(h.name, merged.conflicts) : `已从「${h.name}」同步了配置更新`)
       return 'pulled'
     }
-    if (!box || box.updatedAt < local.updatedAt) {
-      await writeRemote(s, sealMailbox(local))
-      return 'pushed'
-    }
-    return 'same'
+    return merged.push ? 'pushed' : 'same'
   } finally {
     s?.end()
     peerBusy.delete(h.id)
@@ -349,7 +342,7 @@ export function setOnPulledAutoShare(fn: () => Promise<void>): void {
 
 export function initPeerSync(): void {
   setMeshSyncHandlers({
-    onPulled: (dev) => report(`已通过 EasyTier 收到「${dev}」的配置更新`)
+    onPulled: (dev, conflicts) => report(conflicts ? conflictMessage(dev, conflicts) : `已通过 EasyTier 收到「${dev}」的配置更新`)
   })
   void ensureMeshSyncServer().catch(() => {})
   // 本机改了配置：尽快写进本机信箱、发给其他电脑；拉到别人的更新后，也转给还没拿到的电脑

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, TransferJob } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedKeyChange, TransferJob } from '../../shared/types'
 import { api, formatTime } from './api'
 import { AppCtx, type AppState, type OpenTermOptions } from './context'
 import { Sidebar } from './components/Sidebar'
@@ -9,6 +9,7 @@ import { SettingsModal } from './components/SettingsModal'
 import { TerminalView } from './components/TerminalView'
 import { Welcome } from './components/Welcome'
 import { TransfersModal } from './components/Transfers'
+import { SyncConflictsModal } from './components/SyncConflicts'
 import { Icon, useUi } from './components/ui'
 import { visibleHosts } from './hostStatus'
 
@@ -37,6 +38,8 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   const [settingsTab, setSettingsTab] = useState<string | null>(null)
   const [transferMap, setTransferMap] = useState<Record<string, TransferJob>>({})
   const [showTransfers, setShowTransfers] = useState(false)
+  const [showConflicts, setShowConflicts] = useState(false)
+  const [keyChanges, setKeyChanges] = useState<SharedKeyChange[]>([])
   const transfers = useMemo(() => Object.values(transferMap), [transferMap])
 
   // 传输队列：完成或出错时提示一下（任务在后台跑，用户可能已经切到别的页面）
@@ -85,6 +88,19 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     ]
     void api.forward.failures().then(setForwardFailures)
     return () => offs.forEach((f) => f())
+  }, [toast])
+
+  // 公用机的主机指纹变了：在那台主机的页面上等用户确认，这里只提示一下
+  const keyChangeCount = useRef(0)
+  useEffect(() => {
+    const update = (list: SharedKeyChange[]): void => {
+      if (list.length > keyChangeCount.current) toast('有公用机的主机指纹变了，请到它的页面核对', 'error')
+      keyChangeCount.current = list.length
+      setKeyChanges(list)
+    }
+    const off = api.shared.onKeyChanges(update)
+    void api.shared.keyChanges().then(update)
+    return off
   }, [toast])
 
   // 启动时配置文件读不出来：说明用了哪份备份、坏掉的文件存在哪
@@ -284,6 +300,8 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     forwardFailures,
     transfers,
     openTransfers: () => setShowTransfers(true),
+    keyChanges,
+    openConflicts: () => setShowConflicts(true),
     selectedHostId,
     selectHost,
     openTerminal,
@@ -353,6 +371,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       {editor && <HostEditor host={editor.host} onClose={() => setEditor(null)} />}
       {settingsTab && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
       {showTransfers && <TransfersModal onClose={() => setShowTransfers(false)} />}
+      {showConflicts && <SyncConflictsModal onClose={() => setShowConflicts(false)} />}
     </AppCtx.Provider>
   )
 }

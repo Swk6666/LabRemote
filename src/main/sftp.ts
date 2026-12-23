@@ -1,9 +1,10 @@
 // SFTP 文件浏览与传输
+import { createHash, randomBytes } from 'node:crypto'
 import type { Client, SFTPWrapper, Stats } from 'ssh2'
 import { posix } from 'node:path'
-import type { RemoteText, SftpEntry, TextEncodingName } from '../shared/types'
+import type { RemoteText, SftpEntry, TextEncodingName, WriteTextResult } from '../shared/types'
 import { decodeText, encodeText } from './encoding'
-import { getShared, exec, q } from './ssh'
+import { getShared, exec, execScript, q } from './ssh'
 import { store } from './store'
 import * as transfers from './transfers'
 const sftpCache = new WeakMap<Client, Promise<SFTPWrapper>>()
@@ -129,22 +130,83 @@ export async function download(hostId: string, remotePaths: string[], localDir: 
   await transfers.wait(transfers.enqueueDownload(hostId, remotePaths, localDir).id)
 }
 
-export async function readText(hostId: string, path: string, maxBytes = 512 * 1024): Promise<RemoteText> {
-  const s = await sftp(hostId)
-  const st = await cb<Stats>((d) => s.stat(path, d))
-  if ((st.size ?? 0) > maxBytes) throw new Error(`文件太大（${Math.round((st.size ?? 0) / 1024)} KB），请下载后查看`)
+/** 能在线编辑的文件最大多大 */
+const MAX_TEXT_BYTES = 512 * 1024
+
+const versionOf = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
+
+function readAll(s: SFTPWrapper, path: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     s.createReadStream(path)
       .on('data', (d: Buffer) => chunks.push(d))
-      .on('end', () => resolve(decodeText(Buffer.concat(chunks))))
+      .on('end', () => resolve(Buffer.concat(chunks)))
       .on('error', reject)
   })
 }
 
-/** 按打开时的编码写回；有这种编码表示不了的字符时报错，不动服务器上的文件 */
-export async function writeText(hostId: string, path: string, content: string, encoding: TextEncodingName): Promise<void> {
+export async function readText(hostId: string, path: string, maxBytes = MAX_TEXT_BYTES): Promise<RemoteText> {
+  const s = await sftp(hostId)
+  const st = await cb<Stats>((d) => s.stat(path, d))
+  if ((st.size ?? 0) > maxBytes) throw new Error(`文件太大（${Math.round((st.size ?? 0) / 1024)} KB），请下载后查看`)
+  const data = await readAll(s, path)
+  return { ...decodeText(data), version: versionOf(data) }
+}
+
+/**
+ * 按打开时的编码写回；有这种编码表示不了的字符时报错，不动服务器上的文件。
+ * expected 是打开时的 version：服务器上的文件后来被改过、删掉了就不保存，由用户决定怎么办
+ */
+export async function writeText(hostId: string, path: string, content: string, encoding: TextEncodingName, expected?: string): Promise<WriteTextResult> {
   const data = encodeText(content, encoding)
   const s = await sftp(hostId)
-  await cb<void>((d) => s.writeFile(path, data, d))
+  if (expected !== undefined) {
+    let st: Stats
+    try {
+      st = await cb<Stats>((d) => s.stat(path, d))
+    } catch (e) {
+      if ((e as { code?: number }).code === 2) return { status: 'missing' }
+      throw e
+    }
+    // 编辑的文件都不大：直接比内容，比看修改时间可靠（SFTP 的修改时间只精确到秒）
+    if ((st.size ?? 0) > MAX_TEXT_BYTES || versionOf(await readAll(s, path)) !== expected) return { status: 'changed', mtime: (st.mtime ?? 0) * 1000 }
+  }
+  await replaceContent(hostId, s, path, data)
+  return { status: 'saved', version: versionOf(data) }
+}
+
+/**
+ * 安全地替换文件内容：先把新内容完整传到旁边的临时文件，再一下子换上去。传到一半断网、磁盘满了，原来的文件都还是好的
+ */
+async function replaceContent(hostId: string, s: SFTPWrapper, path: string, data: Buffer): Promise<void> {
+  // 符号链接：改它指向的文件，不把链接换成普通文件
+  const target = await cb<string>((d) => s.realpath(path, d)).catch(() => path)
+  const tmp = posix.join(posix.dirname(target), `.${posix.basename(target).slice(0, 100)}.labremote-${randomBytes(6).toString('hex')}`)
+  const drop = (): Promise<void> => cb<void>((d) => s.unlink(tmp, d)).catch(() => {})
+  try {
+    // 里面可能有密码之类的内容：临时文件只有自己能看
+    await cb<void>((d) => s.writeFile(tmp, data, { mode: 0o600, flag: 'wx' }, d))
+  } catch (e) {
+    await drop()
+    // 这个目录里不能新建文件，但文件本身可能允许修改（例如 /etc 下授权给自己改的文件）：只能直接写。
+    // 磁盘满、断网这类问题不能走这里：直接写会先把原来的文件清空
+    if ((e as { code?: number }).code !== 3) throw e
+    await cb<void>((d) => s.writeFile(target, data, d))
+    return
+  }
+  if (store.getHost(hostId).os === 'windows') {
+    try {
+      await cb<void>((d) => s.ext_openssh_rename(tmp, target, d))
+    } catch (e) {
+      await drop()
+      throw e
+    }
+    return
+  }
+  // 在服务器上把内容拷进原来的文件，而不是改名顶替它：文件的主人、权限都不变，
+  // 单独挂进 Docker 容器的配置文件、硬链接也不会断开
+  const r = await execScript(hostId, `t=${q(target)}\nn=${q(tmp)}\nif [ -e "$t" ] && [ ! -w "$t" ]; then rm -f -- "$n"; exit 3; fi\ncat -- "$n" > "$t" || exit 4\nrm -f -- "$n"\n`)
+  if (r.code === 3) throw new Error('没有权限修改这个文件')
+  // 拷到一半失败：新内容还完整地留在临时文件里，告诉用户在哪
+  if (r.code !== 0) throw new Error(`没有保存好：${r.stderr.trim() || '写入失败'}。完整的新内容在服务器的 ${tmp}`)
 }

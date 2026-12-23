@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import type { Appearance, MoonlightStatus } from '../../../shared/types'
 import { api, errMsg, formatTime } from '../api'
 import { useApp } from '../context'
-import { AppIcon, AsyncButton, Field, Icon, Modal, Tile, useUi } from './ui'
+import { BackgroundOptions } from './BackgroundOptions'
+import { AppIcon, AsyncButton, Field, Icon, Modal, NumberInput, Tile, useUi } from './ui'
 import { ExportPanel, ImportPanel, SyncDirSetup } from './SyncPanels'
 import { DeviceTab } from './ThisDevice'
 
@@ -238,6 +239,9 @@ function IntegrationTab() {
         写入 ~/.ssh/config
       </AsyncButton>
 
+      <h3 style={{ marginTop: 22 }}>后台运行</h3>
+      <BackgroundOptions />
+
       <h3 style={{ marginTop: 22 }}>命令行工具（labremote）</h3>
       <p className="muted small">
         在终端里同样可以控制 LabRemote，与当前界面实时同步（支持 <code>labremote status</code>、<code>labremote probe</code>、<code>labremote route add/learn</code>、
@@ -312,15 +316,8 @@ function TerminalTab() {
   const { settings } = useApp()
   return (
     <div className="form-grid">
-      <Field label="终端字号">
-        <input
-          className="input"
-          type="number"
-          min={9}
-          max={32}
-          value={settings.terminalFontSize}
-          onChange={(e) => void api.settings.update({ terminalFontSize: Math.max(9, Math.min(32, Number(e.target.value) || 14)) })}
-        />
+      <Field label="终端字号" hint="9 ~ 32">
+        <NumberInput clamp min={9} max={32} value={settings.terminalFontSize} onChange={(n) => void api.settings.update({ terminalFontSize: n })} />
       </Field>
       <div className="wide muted small">
         复制粘贴：选中即可右键复制，没有选中时右键粘贴；Windows / Linux 也可以用 Ctrl+Shift+C / Ctrl+Shift+V，macOS 用 ⌘C / ⌘V。

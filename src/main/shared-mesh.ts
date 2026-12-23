@@ -10,8 +10,9 @@
 // 4. 成员的个人电脑加入共享组后作为纯访客客户端，不在共享网上监听 47995 或 47996，互相完全不可见。
 import http from 'node:http'
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { hostname, userInfo } from 'node:os'
-import type { HostConfig, HostRoute, LocalDevice, SharedGroupInfo, SharedHostCard, SharedHostServerInfo } from '../shared/types'
+import type { HostConfig, HostRoute, LocalDevice, SharedGroupInfo, SharedHostCard, SharedHostServerInfo, SharedKeyChange } from '../shared/types'
 import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE, newId } from '../shared/types'
 import { store, type SharedGroupFull, type SharedHostServerFull } from './store'
 import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunStatus } from './network-helper'
@@ -264,10 +265,68 @@ export async function querySharedHostSunshineBusy(host: HostConfig): Promise<boo
   return card ? !!card.sunshineBusy : null
 }
 
-/** 根据共享公用机最新名片，静默更新本机已接入主机的校园网 IP / 共享网线路 / 主机指纹（绝不触碰用户自己的密钥、用户名与容器端口） */
-function reconcileAdoptedHost(card: SharedHostCard): HostConfig | undefined {
-  const all = store.getFull().hosts
-  const matched = all.filter((h) => h.sharedGroupId === card.groupId && h.deviceId === card.deviceId)
+// ---------- 公用机的主机指纹变了：先问用户，不自动采用 ----------
+
+export const sharedEvents = new EventEmitter()
+/** 等用户确认的变化（按主机 ID） */
+const keyChanges = new Map<string, { info: SharedKeyChange; card: SharedHostCard }>()
+/** 用户选了「不更新」的指纹：这次运行期间不再问 */
+const ignoredKeys = new Set<string>()
+
+export function pendingKeyChanges(): SharedKeyChange[] {
+  const hosts = store.getFull().hosts
+  return [...keyChanges.values()].map((c) => c.info).filter((c) => hosts.some((h) => h.id === c.hostId && h.hostKeyFingerprint === c.oldFingerprint))
+}
+
+function setKeyChange(h: HostConfig, card: SharedHostCard | null): void {
+  const old = keyChanges.get(h.id)
+  if (!card) {
+    if (keyChanges.delete(h.id)) sharedEvents.emit('key-changes')
+    return
+  }
+  const newFingerprint = card.hostKeyFingerprint!
+  if (ignoredKeys.has(`${h.id} ${newFingerprint}`)) return
+  const info: SharedKeyChange = {
+    hostId: h.id,
+    groupName: card.groupName,
+    oldFingerprint: h.hostKeyFingerprint!,
+    newFingerprint,
+    address: card.lanIp || card.sharedIp
+  }
+  keyChanges.set(h.id, { info, card })
+  if (JSON.stringify(old?.info) !== JSON.stringify(info)) sharedEvents.emit('key-changes')
+}
+
+/** 用户的回答。accept：确认是同一台，改用新的指纹和地址；fingerprint 是用户看到的那个，防止问的时候又变了 */
+export function answerKeyChange(hostId: string, fingerprint: string, accept: boolean): void {
+  const c = keyChanges.get(hostId)
+  if (!c || c.info.newFingerprint !== fingerprint) throw new Error('这台公用机的指纹又变了，请重新核对')
+  keyChanges.delete(hostId)
+  if (accept) {
+    store.setHostKey(hostId, c.card.hostKeyFingerprint, c.card.hostKey)
+    reconcileAdoptedHost(c.card, [c.card])
+  } else ignoredKeys.add(`${hostId} ${fingerprint}`)
+  sharedEvents.emit('key-changes')
+}
+
+/**
+ * 根据公用机最新的名片，更新本机已接入主机的校园网 IP / 共享网线路（绝不触碰用户自己的密钥、用户名与容器端口）。
+ * 名片只能证明对方知道共享口令，不能证明它就是那台公用机：主机指纹和记录的不一样时整张名片都不采用，等用户确认。
+ * all 是这一轮扫到的所有名片
+ */
+function reconcileAdoptedHost(card: SharedHostCard, all: SharedHostCard[]): { host?: HostConfig; keyChanged: boolean } {
+  const matched = store.getFull().hosts.filter((h) => h.sharedGroupId === card.groupId && h.deviceId === card.deviceId)
+  // 只有连宿主机原生 SSH 端口的才能和名片比指纹（容器端口如 2222 有自己独立的主机指纹）
+  const pinned = matched.filter((h) => h.hostKeyFingerprint && card.hostKeyFingerprint && h.port === card.sshPort)
+  const suspects = pinned.filter((h) => h.hostKeyFingerprint !== card.hostKeyFingerprint)
+  if (suspects.length) {
+    for (const h of suspects) {
+      // 同时有另一张名片拿得出正确的指纹：那张才是真的，这张不用理会
+      if (!all.some((c) => c.deviceId === card.deviceId && c.hostKeyFingerprint === h.hostKeyFingerprint)) setKeyChange(h, card)
+    }
+    return { host: matched[0], keyChanged: true }
+  }
+  for (const h of matched) setKeyChange(h, null)
   for (const h of matched) {
     let changed = false
     const next: HostConfig = structuredClone(h)
@@ -296,15 +355,15 @@ function reconcileAdoptedHost(card: SharedHostCard): HostConfig | undefined {
     upsertRoute('easytier', card.sharedIp, `${card.groupName || '共享网'} EasyTier`)
     if (card.ipv6) upsertRoute('ipv6', card.ipv6, 'IPv6')
     if (changed) next.routes = routes
-    // 只在用户连接的是宿主机原生 SSH 端口时同步宿主机指纹（若是容器端口如 2222，容器有自己独立的主机指纹）
-    if (card.hostKeyFingerprint && next.port === card.sshPort && next.hostKeyFingerprint !== card.hostKeyFingerprint) {
+    // 还没有记录过指纹（用户重置了指纹）：用名片上的
+    if (card.hostKeyFingerprint && next.port === card.sshPort && !next.hostKeyFingerprint) {
       next.hostKeyFingerprint = card.hostKeyFingerprint
       next.hostKey = card.hostKey
       changed = true
     }
     if (changed) store.putHost(next)
   }
-  return matched[0]
+  return { host: matched[0], keyChanged: false }
 }
 
 /** 扫描一个或全部已加入共享组内的公用服务器名片 */
@@ -320,15 +379,15 @@ export async function scanSharedGroups(groupId?: string): Promise<SharedHostCard
       const mesh = et.sharedMeshes?.find((m) => m.groupId === g.id && m.running)
       if (!mesh?.peers?.length) return
       const peerIps = [...new Set(mesh.peers.map((p) => p.ipv4).filter((ip) => !!ip && ip !== mesh.ip))]
-      const cards = await Promise.all(peerIps.map((ip) => fetchSharedCard(ip, g).catch(() => null)))
+      const cards = (await Promise.all(peerIps.map((ip) => fetchSharedCard(ip, g).catch(() => null)))).filter((c) => c !== null)
       for (const card of cards) {
-        if (!card) continue
-        const adopted = reconcileAdoptedHost(card)
+        const { host: adopted, keyChanged } = reconcileAdoptedHost(card, cards)
         results.push({
           ...card,
           groupName: g.name || card.groupName,
           alreadyAdopted: !!adopted,
-          adoptedHostId: adopted?.id
+          adoptedHostId: adopted?.id,
+          hostKeyChanged: keyChanged
         })
       }
     })

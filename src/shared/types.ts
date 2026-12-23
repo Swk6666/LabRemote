@@ -157,6 +157,21 @@ export interface SharedHostCard {
   /** 本机列表里是否已经接入了这台公用机 */
   alreadyAdopted?: boolean
   adoptedHostId?: string
+  /** 名片上的主机指纹和已接入时记录的不一样，等用户确认（见 SharedKeyChange） */
+  hostKeyChanged?: boolean
+}
+
+/**
+ * 公用机名片上的主机指纹和记录的不一样：可能是重装了系统，也可能是有人冒充（共享组里的人都知道口令，都能发名片）。
+ * 用户确认之前，新的指纹和地址都不采用
+ */
+export interface SharedKeyChange {
+  hostId: string
+  groupName: string
+  oldFingerprint: string
+  newFingerprint: string
+  /** 新名片上的地址 */
+  address: string
 }
 
 /** 单个共享 EasyTier 虚拟网络的实时状态 */
@@ -180,6 +195,23 @@ export interface SshKeyInfo {
   hasPassphrase: boolean
 }
 
+/** 两台电脑在互相同步之前改了同一处：先用了较新的，另一份留着让用户挑 */
+export interface SyncConflict {
+  id: string
+  /** 哪台主机的设置；不是主机设置时没有 */
+  hostName?: string
+  /** 改的是什么，例如「名称」 */
+  what: string
+  current: SyncConflictSide
+  other: SyncConflictSide
+}
+export interface SyncConflictSide {
+  /** 在哪台电脑上改的 */
+  device: string
+  at: number
+  text: string
+}
+
 /** 会被同步到其他电脑的配置（界面拿到的是去掉密钥/密码后的版本） */
 export interface PublicConfig {
   updatedAt: number
@@ -194,6 +226,8 @@ export interface PublicConfig {
   meshPeers?: string[]
   /** 已加入的共享组列表（例如「实验室公用机」；随个人配置同步给自己的其他设备，但不含任何密钥明文） */
   sharedGroups?: SharedGroupInfo[]
+  /** 同步时发现两边都改过的地方，等用户挑 */
+  syncConflicts?: SyncConflict[]
 }
 
 /** 只属于本机、不参与同步的设置 */
@@ -226,6 +260,18 @@ export interface LocalSettings {
   streamBallPos?: { side: 'left' | 'right'; y: number }
   /** 本机是否作为公用共享服务器运行（脱敏信息） */
   sharedHostServer?: SharedHostServerInfo
+  /** 关掉窗口后留在系统托盘继续运行（Linux / Windows）；不设置时，公用服务器留下、其他电脑退出 */
+  keepRunning?: boolean
+  /** 已经提示过「还在后台运行」 */
+  keepRunningHinted?: boolean
+}
+
+/** 后台运行的设置 */
+export interface BackgroundStatus {
+  /** 这个系统上「留在托盘」有没有用（macOS 关掉窗口本来就不退出） */
+  tray: boolean
+  keepRunning: boolean
+  autostart: boolean
 }
 
 /** 悬浮球里能直接改的串流设置（改完自动重新连接） */
@@ -702,7 +748,17 @@ export interface RemoteText {
   text: string
   /** null：认不出编码，只能看不能改 */
   encoding: TextEncodingName | null
+  /** 文件内容的校验值：保存时用来看服务器上的文件有没有被别人改过 */
+  version: string
 }
+
+/** 保存文本文件的结果；changed / missing 时没有保存，服务器上的文件没动 */
+export type WriteTextResult =
+  | { status: 'saved'; version: string }
+  /** 打开之后，服务器上的文件被改过了；mtime 是它现在的修改时间 */
+  | { status: 'changed'; mtime: number }
+  /** 打开之后，服务器上的文件被删掉或改名了 */
+  | { status: 'missing' }
 
 /** 目标位置已有同名文件时怎么办 */
 export type ConflictPolicy = 'overwrite' | 'skip' | 'rename'

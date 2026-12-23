@@ -14,7 +14,7 @@ function avatarColor(id: string): string {
 }
 
 export function Sidebar() {
-  const { config, probes, streamingHosts, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers } = useApp()
+  const { config, probes, streamingHosts, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers, openConflicts } = useApp()
   const activeCount = transfers.filter(isActive).length
   const shared = !!settings.shareDevice && config.hosts.some((h) => h.deviceId && h.deviceId === settings.deviceId && !h.isSharedHost && !h.sharedGroupId)
   const sharedGroups = config.sharedGroups ?? []
@@ -124,6 +124,16 @@ export function Sidebar() {
         </button>
       </div>
       <div className="side-bottom">
+        {!!config.syncConflicts?.length && (
+          <button className="btn ghost side-btn" onClick={openConflicts}>
+            <Icon name="alert" />
+            <span className="side-btn-text">
+              同步冲突
+              <small>两台电脑都改过同一处</small>
+            </span>
+            <span className="side-badge warn">{config.syncConflicts.length}</span>
+          </button>
+        )}
         {transfers.length > 0 && (
           <button className="btn ghost side-btn" onClick={openTransfers}>
             <Icon name="layers" />

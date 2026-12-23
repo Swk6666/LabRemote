@@ -548,6 +548,52 @@ export function Field(props: { label: ReactNode; hint?: ReactNode; children: Rea
   )
 }
 
+/** 端口号的范围 */
+export const isPort = (n: number | undefined): n is number => Number.isInteger(n) && n! >= 1 && n! <= 65535
+
+/**
+ * 数字输入框：打字时原样显示，不会边打边改（清空后重新输入、先打出 1 再打 8 都正常）。
+ * onChange 收到打出来的数字，不是整数时收到 NaN，由用的地方决定要不要接受；超出范围时标红。
+ * 离开输入框时，clamp 打开的话改成范围内最接近的值，没填数字的话恢复原来的
+ */
+export function NumberInput(props: { value: number; min?: number; max?: number; clamp?: boolean; onChange: (n: number) => void }) {
+  const { value, min = -Infinity, max = Infinity, clamp } = props
+  const [text, setText] = useState(Number.isNaN(value) ? '' : String(value))
+  const parse = (s: string): number => (/^\s*-?\d+\s*$/.test(s) ? Number(s) : NaN)
+  const n = parse(text)
+  const valid = n >= min && n <= max
+  // 值在别处变了（例如另一处也能改）：跟着更新；自己打字引起的不用管
+  const last = useRef(value)
+  useEffect(() => {
+    if (Object.is(last.current, value)) return
+    last.current = value
+    setText((t) => (Object.is(parse(t), value) || Number.isNaN(value) ? t : String(value)))
+  }, [value])
+  return (
+    <input
+      className={`input ${valid ? '' : 'invalid'}`}
+      type="text"
+      inputMode="numeric"
+      aria-invalid={!valid}
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value)
+        const v = parse(e.target.value)
+        // 打到一半的数字（例如想输入 18，先打出了 1）不在范围里：边打边生效的设置先不改
+        if (clamp && !(v >= min && v <= max)) return
+        last.current = v
+        props.onChange(v)
+      }}
+      onBlur={() => {
+        if (!clamp || valid) return
+        const v = Number.isNaN(n) ? value : Math.max(min, Math.min(max, n))
+        setText(String(v))
+        if (v !== value) props.onChange(v)
+      }}
+    />
+  )
+}
+
 export function Bar({ value, max = 100, warn = 70, danger = 90 }: { value: number; max?: number; warn?: number; danger?: number }) {
   const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0
   const cls = pct >= danger ? 'danger' : pct >= warn ? 'warn' : ''

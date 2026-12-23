@@ -1,5 +1,5 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent, type OpenDialogOptions } from 'electron'
-import type { ConflictPolicy, HostConfig, LocalSettings, Snippet, StreamPatch, TermOpenOptions, ComposeProject, TextEncodingName } from '../shared/types'
+import type { BackgroundStatus, ConflictPolicy, HostConfig, LocalSettings, Snippet, StreamPatch, TermOpenOptions, ComposeProject, TextEncodingName } from '../shared/types'
 import type { ComposeAction, ContainerAction } from '../shared/api'
 import { store } from './store'
 import * as ssh from './ssh'
@@ -27,6 +27,7 @@ import * as meshRelay from './mesh-relay'
 import * as meshSync from './mesh-sync'
 import * as setupAll from './setup-all'
 import * as sharedMesh from './shared-mesh'
+import { backgroundStatus, setBackground } from './background'
 import * as overlay from './overlay'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -96,6 +97,11 @@ export function registerIpc(): void {
   handle('config:resetHostKey', (_e, id: string) => {
     ssh.dropShared(id)
     store.setHostKey(id, undefined, undefined)
+  })
+  handle('config:resolveConflict', (_e, id: string, useOther: boolean) => {
+    const hostId = store.resolveConflict(id, !!useOther)
+    // 可能换了端口、登录方式：下次用新的重新连接
+    if (hostId && useOther) ssh.dropShared(hostId)
   })
   handle('config:setGlobalSnippets', (_e, s: Snippet[]) => store.setGlobalSnippets(s))
 
@@ -230,8 +236,8 @@ export function registerIpc(): void {
   handle('transfer:clearFinished', () => transfers.clearFinished())
   handle('transfer:reveal', (_e, id: string) => shell.showItemInFolder(transfers.revealPath(id)))
   handle('sftp:readText', (_e, hostId: string, path: string) => sftp.readText(hostId, path))
-  handle('sftp:writeText', (_e, hostId: string, path: string, content: string, encoding: TextEncodingName) =>
-    sftp.writeText(hostId, path, content, encoding)
+  handle('sftp:writeText', (_e, hostId: string, path: string, content: string, encoding: TextEncodingName, expected?: string) =>
+    sftp.writeText(hostId, path, content, encoding, expected)
   )
 
   // ---- 端口转发 ----
@@ -380,6 +386,11 @@ export function registerIpc(): void {
     ) => sharedMesh.enableSharedServer(opts)
   )
   handle('shared:disableServer', () => sharedMesh.disableSharedServer())
+  handle('shared:keyChanges', () => sharedMesh.pendingKeyChanges())
+  handle('shared:answerKeyChange', (_e, hostId: string, fingerprint: string, accept: boolean) => {
+    sharedMesh.answerKeyChange(hostId, fingerprint, accept)
+    if (accept) ssh.dropShared(hostId)
+  })
 
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {
@@ -395,10 +406,13 @@ export function registerIpc(): void {
   handle('sys:openDataDir', () => shell.openPath(store.dataDir).then(() => undefined))
   handle('sys:cliStatus', () => integ.cliStatus())
   handle('sys:installCli', () => integ.installCli())
+  handle('sys:background', () => backgroundStatus())
+  handle('sys:setBackground', (_e, patch: Partial<BackgroundStatus>) => setBackground(patch))
 
   // ---- 主进程 -> 界面 推送 ----
   store.on('config-changed', () => broadcast('config:changed', store.getPublic()))
   store.on('settings-changed', () => broadcast('settings:changed', store.getSettings()))
+  sharedMesh.sharedEvents.on('key-changes', () => broadcast('shared:keyChangesChanged', sharedMesh.pendingKeyChanges()))
   sync.syncEvents.on('status', (m: string) => broadcast('sync:status', m))
   peersync.peerEvents.on('status', (m: string) => broadcast('sync:status', m))
   installEvents.on('progress', (p) => broadcast('moonlight:installProgress', p))

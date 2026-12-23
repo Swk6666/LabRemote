@@ -3,7 +3,7 @@ import type { HostConfig, PortForward } from '../../../shared/types'
 import { newId } from '../../../shared/types'
 import { api } from '../api'
 import { useApp } from '../context'
-import { AsyncButton, Empty, Field, Icon, Modal, useGuardedClose, useUi } from './ui'
+import { AsyncButton, Empty, Field, Icon, isPort, Modal, NumberInput, useGuardedClose, useUi } from './ui'
 
 const PRESETS: Omit<PortForward, 'id'>[] = [
   { name: 'Jupyter', localPort: 8888, remoteHost: '127.0.0.1', remotePort: 8888, scheme: 'http' },
@@ -194,7 +194,14 @@ function ForwardEditor(props: { fw: PortForward; onClose: () => void; onSave: (f
           <button className="btn" onClick={props.onClose}>
             取消
           </button>
-          <AsyncButton className="primary" onClick={() => props.onSave({ ...f, name: f.name.trim() || `端口 ${f.remotePort}` })}>
+          <AsyncButton
+            className="primary"
+            onClick={async () => {
+              if (!isPort(f.remotePort)) throw new Error('服务器上的端口要在 1 ~ 65535 之间')
+              if (f.localPort !== 0 && !isPort(f.localPort)) throw new Error('本机端口要在 1 ~ 65535 之间，0 表示随机分配')
+              await props.onSave({ ...f, name: f.name.trim() || `端口 ${f.remotePort}` })
+            }}
+          >
             保存
           </AsyncButton>
         </>
@@ -208,10 +215,10 @@ function ForwardEditor(props: { fw: PortForward; onClose: () => void; onSave: (f
           <input className="input" value={f.remoteHost} onChange={(e) => set({ remoteHost: e.target.value })} />
         </Field>
         <Field label="服务器上的端口">
-          <input className="input" type="number" value={f.remotePort} onChange={(e) => set({ remotePort: Number(e.target.value) || 0 })} />
+          <NumberInput min={1} max={65535} value={f.remotePort} onChange={(n) => set({ remotePort: n })} />
         </Field>
         <Field label="本机端口" hint="0 表示随机分配">
-          <input className="input" type="number" value={f.localPort} onChange={(e) => set({ localPort: Number(e.target.value) || 0 })} />
+          <NumberInput min={0} max={65535} value={f.localPort} onChange={(n) => set({ localPort: n })} />
         </Field>
         <Field label="浏览器打开方式">
           <select className="input" value={f.scheme ?? 'http'} onChange={(e) => set({ scheme: e.target.value as PortForward['scheme'] })}>

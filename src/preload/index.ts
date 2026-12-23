@@ -30,6 +30,7 @@ const api: Api = {
     reorderHosts: call('config:reorderHosts'),
     resetHostKey: call('config:resetHostKey'),
     setGlobalSnippets: call('config:setGlobalSnippets'),
+    resolveConflict: call('config:resolveConflict'),
     onChanged: on('config:changed')
   },
   keys: {
@@ -152,7 +153,10 @@ const api: Api = {
     scan: call('shared:scan'),
     adoptHost: call('shared:adoptHost'),
     enableServer: call('shared:enableServer'),
-    disableServer: call('shared:disableServer')
+    disableServer: call('shared:disableServer'),
+    keyChanges: call('shared:keyChanges'),
+    answerKeyChange: call('shared:answerKeyChange'),
+    onKeyChanges: on('shared:keyChangesChanged')
   },
   forward: {
     list: call('forward:list'),
@@ -213,7 +217,9 @@ const api: Api = {
     info: call('sys:info'),
     openDataDir: call('sys:openDataDir'),
     cliStatus: call('sys:cliStatus'),
-    installCli: call('sys:installCli')
+    installCli: call('sys:installCli'),
+    background: call('sys:background'),
+    setBackground: call('sys:setBackground')
   }
 }
 

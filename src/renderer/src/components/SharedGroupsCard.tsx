@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { OS_LABEL, type LocalDevice, type SharedHostCard } from '../../../shared/types'
 import { api, errMsg } from '../api'
 import { useApp } from '../context'
+import { BackgroundOptions } from './BackgroundOptions'
 import { AsyncButton, Field, Icon, Tile, useUi } from './ui'
 
 export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; onReload: () => Promise<unknown> }) {
@@ -210,7 +211,11 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
                           {card.sunshineBusy ? '桌面正被占用' : 'Sunshine 空闲'}
                         </span>
                       )}
-                      {card.alreadyAdopted && <span className="pill ok">已接入</span>}
+                      {card.hostKeyChanged ? (
+                        <span className="pill off">主机指纹变了，先核对</span>
+                      ) : (
+                        card.alreadyAdopted && <span className="pill ok">已接入</span>
+                      )}
                     </div>
                     <div className="muted small mono">
                       共享网 {card.sharedIp}:{card.sshPort}
@@ -345,6 +350,12 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
               </AsyncButton>
             )}
           </div>
+          {srv && (
+            <div>
+              <BackgroundOptions />
+              <div className="muted small">LabRemote 退出后，同学就看不到这台公用机了。建议两项都打开；电脑重启后，要有人登录桌面它才会启动。</div>
+            </div>
+          )}
         </div>
       )}
     </div>
