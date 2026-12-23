@@ -62,40 +62,61 @@ exit 0
   return { available: true, sessions }
 }
 
-function nextFreeName(existing: string[]): string {
-  const used = new Set(existing)
-  for (let i = 1; ; i++) if (!used.has(`${PREFIX}${i}`)) return `${PREFIX}${i}`
-}
+const NAME_MARK = '__LABREMOTE_SESSION__'
 
 /**
- * 生成 pty 里执行的命令。
- * - 新会话：new-session -A（同名已存在则直接连上）
- * - attachOnly（重连、或从会话列表连接）：只连接已有会话；会话已经不在就以 TMUX_EXIT_GONE 退出，
- *   不会悄悄新建一个同名的空会话
- * tmux 客户端退出后如果会话还在（被分离了），以 TMUX_EXIT_DETACHED 退出，界面据此区分「分离」和「结束」
- * 只对 LabRemote 连接的会话开启鼠标模式（滚轮翻历史），不改 tmux 的全局设置。
- * 万一服务器上没有 tmux，退回普通登录 shell。
+ * 新建会话（先不连上），返回会话名 lr-N。
+ * 占名字和建会话是 tmux 服务里的同一步，重名就换下一个：公用机上几个人同时开终端时，
+ * 如果先查空名字再去建，会拿到同一个名字，后来的人就进了别人的会话。
+ * 只认 new-session 自己打印出来的名字（-P），不能事后看「有没有这个会话」：有的话可能是别人的。
  *
  * 身份标记（见 marker.ts）要按会话单独写（-e，tmux 3.2 起支持）：同一个账号的人共用一个 tmux 服务，
  * 先从环境里去掉它，免得第一个人的标记留在服务里，被算到后来所有人头上。
+ * 有人在 ~/.tmux.conf 里打开了 destroy-unattached 的话，会话等不到连上就没了，所以给它单独关掉。
  */
-export function attachCommand(name: string, opts: { cwd?: string; input?: string; attachOnly?: boolean; mark?: string } = {}): string {
+export function createScript(opts: { mark: string; cols: number; rows: number; cwd?: string }): string {
+  const size = `-x ${Math.max(1, Math.floor(opts.cols) || 80)} -y ${Math.max(1, Math.floor(opts.rows) || 24)}`
+  return `command -v tmux >/dev/null 2>&1 || { echo ${NO_TMUX}; exit 0; }
+unset ${MARK_VAR}
+case "$(tmux -V)" in "tmux "[0-2].*|"tmux 3."[01]|"tmux 3."[01][a-z]) M=;; *) M="-e ${MARK_VAR}=${opts.mark}";; esac
+i=1
+while [ $i -le 999 ]; do
+  N=${PREFIX}$i
+  E=$(${TMUX} new-session -d -P -F '${NAME_MARK}#{session_name}' -s "$N" ${size} $M${opts.cwd ? ` -c ${decoded(opts.cwd)}` : ''} \\; set-option -q -t "=$N:" destroy-unattached off 2>&1 </dev/null)
+  case "$E" in
+    *"${NAME_MARK}$N"*) echo "$E"; exit 0;;
+    *"duplicate session"*) i=$((i+1)); continue;;
+  esac
+  echo "$E" >&2; exit 1
+done
+echo "会话太多了，先在「终端会话」里结束几个" >&2; exit 1
+`
+}
+
+/** 新建一个只属于这次打开的会话；服务器没装 tmux 时返回 null */
+async function createSession(opts: TermOpenOptions): Promise<string | null> {
+  const script = createScript({ mark: markValue('t', opts.hostId), cols: opts.cols, rows: opts.rows, cwd: opts.cwd })
+  const r = await execScript(opts.hostId, script, { timeoutMs: 15000 })
+  if (r.stdout.includes(NO_TMUX)) return null
+  const name = new RegExp(`${NAME_MARK}(${PREFIX}\\d+)`).exec(r.stdout)?.[1]
+  if (!name) throw new Error(`新建终端会话失败：${r.stderr.trim() || r.stdout.trim() || '服务器没有返回会话名'}`)
+  return name
+}
+
+/**
+ * 生成 pty 里执行的命令：连接已有的会话；会话已经不在就以 TMUX_EXIT_GONE 退出，不会悄悄新建一个同名的空会话。
+ * tmux 客户端退出后如果会话还在（被分离了），以 TMUX_EXIT_DETACHED 退出，界面据此区分「分离」和「结束」
+ * 只对 LabRemote 连接的会话开启鼠标模式（滚轮翻历史），不改 tmux 的全局设置。
+ * input：连上后自动输入的命令（快捷命令），只在第一次打开时传入。
+ */
+export function attachCommand(name: string, input?: string): string {
   const fallback = `printf "\\033[33m${NO_TMUX_NOTICE}\\033[0m\\n"; exec "\${SHELL:-/bin/sh}" -l`
   const target = decoded('=' + name)
-  const afterwards = `${TMUX} has-session -t ${target} 2>/dev/null && exit ${TMUX_EXIT_DETACHED}; exit 0`
-  let body: string
-  if (opts.attachOnly) {
-    body = `${TMUX} has-session -t ${target} 2>/dev/null || exit ${TMUX_EXIT_GONE}; ${TMUX} attach-session -t ${target} \\; set-option -q mouse on; ${afterwards}`
-  } else {
-    const parts = [`${TMUX} new-session -A -s ${decoded(name)} $M`]
-    if (opts.cwd) parts.push(`-c ${decoded(opts.cwd)}`)
-    parts.push('\\; set-option -q mouse on')
-    // 新会话里自动输入的命令（快捷命令）；只在第一次打开时传入
-    if (opts.input) parts.push(`\\; send-keys -l -- ${decoded(opts.input.replace(/[\r\n]+$/, ''))} \\; send-keys Enter`)
-    const mark = `case "$(tmux -V)" in "tmux "[0-2].*|"tmux 3."[01]|"tmux 3."[01][a-z]) M=;; *) M="-e ${MARK_VAR}=${opts.mark}";; esac`
-    body = `${opts.mark ? mark : 'M='}; ${parts.join(' ')}; ${afterwards}`
-  }
-  body = `unset ${MARK_VAR}; ${body}`
+  const keys = input
+    ? ` \\; send-keys -t ${decoded(`=${name}:`)} -l -- ${decoded(input.replace(/[\r\n]+$/, ''))} \\; send-keys -t ${decoded(`=${name}:`)} Enter`
+    : ''
+  const has = `${TMUX} has-session -t ${target} 2>/dev/null`
+  const body = `unset ${MARK_VAR}; ${has} || exit ${TMUX_EXIT_GONE}; ${TMUX} attach-session -t ${target} \\; set-option -q mouse on${keys}; ${has} && exit ${TMUX_EXIT_DETACHED}; exit 0`
   return `sh -c 'if command -v tmux >/dev/null 2>&1; then ${body}; else ${fallback}; fi'`
 }
 
@@ -109,15 +130,21 @@ export async function openSmartTerminal(sender: WebContents, opts: TermOpenOptio
   if (!opts.persistent || opts.command) return { id: await openTerminal(sender, opts) }
 
   if (opts.session) {
-    const command = attachCommand(opts.session, { attachOnly: true })
+    const command = attachCommand(opts.session)
     const id = await openTerminal(sender, { ...opts, command, cwd: undefined, input: undefined }, { persistent: true })
     return { id, session: opts.session }
   }
-  const { available, sessions } = await listSessions(opts.hostId)
-  if (!available) return { id: await openTerminal(sender, { ...opts, persistent: false }), notice: NO_TMUX_NOTICE }
-  const name = nextFreeName(sessions.map((s) => s.name))
-  const command = attachCommand(name, { cwd: opts.cwd, input: opts.input, mark: markValue('t', opts.hostId) })
-  const id = await openTerminal(sender, { ...opts, command, cwd: undefined, input: undefined }, { persistent: true })
+  const name = await createSession(opts)
+  if (!name) return { id: await openTerminal(sender, { ...opts, persistent: false }), notice: NO_TMUX_NOTICE }
+  const command = attachCommand(name, opts.input)
+  let id: string
+  try {
+    id = await openTerminal(sender, { ...opts, command, cwd: undefined, input: undefined }, { persistent: true })
+  } catch (e) {
+    // 没连上：刚建的空会话不要留在服务器上
+    void killSession(opts.hostId, name).catch(() => {})
+    throw e
+  }
   return { id, session: name }
 }
 
