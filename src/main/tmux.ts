@@ -79,7 +79,7 @@ function nextFreeName(existing: string[]): string {
  * 身份标记（见 marker.ts）要按会话单独写（-e，tmux 3.2 起支持）：同一个账号的人共用一个 tmux 服务，
  * 先从环境里去掉它，免得第一个人的标记留在服务里，被算到后来所有人头上。
  */
-export function attachCommand(name: string, opts: { cwd?: string; input?: string; attachOnly?: boolean } = {}): string {
+export function attachCommand(name: string, opts: { cwd?: string; input?: string; attachOnly?: boolean; mark?: string } = {}): string {
   const fallback = `printf "\\033[33m${NO_TMUX_NOTICE}\\033[0m\\n"; exec "\${SHELL:-/bin/sh}" -l`
   const target = decoded('=' + name)
   const afterwards = `${TMUX} has-session -t ${target} 2>/dev/null && exit ${TMUX_EXIT_DETACHED}; exit 0`
@@ -92,8 +92,8 @@ export function attachCommand(name: string, opts: { cwd?: string; input?: string
     parts.push('\\; set-option -q mouse on')
     // 新会话里自动输入的命令（快捷命令）；只在第一次打开时传入
     if (opts.input) parts.push(`\\; send-keys -l -- ${decoded(opts.input.replace(/[\r\n]+$/, ''))} \\; send-keys Enter`)
-    const mark = `case "$(tmux -V)" in "tmux "[0-2].*|"tmux 3."[01]|"tmux 3."[01][a-z]) M=;; *) M="-e ${MARK_VAR}=${markValue('t')}";; esac`
-    body = `${mark}; ${parts.join(' ')}; ${afterwards}`
+    const mark = `case "$(tmux -V)" in "tmux "[0-2].*|"tmux 3."[01]|"tmux 3."[01][a-z]) M=;; *) M="-e ${MARK_VAR}=${opts.mark}";; esac`
+    body = `${opts.mark ? mark : 'M='}; ${parts.join(' ')}; ${afterwards}`
   }
   body = `unset ${MARK_VAR}; ${body}`
   return `sh -c 'if command -v tmux >/dev/null 2>&1; then ${body}; else ${fallback}; fi'`
@@ -116,7 +116,7 @@ export async function openSmartTerminal(sender: WebContents, opts: TermOpenOptio
   const { available, sessions } = await listSessions(opts.hostId)
   if (!available) return { id: await openTerminal(sender, { ...opts, persistent: false }), notice: NO_TMUX_NOTICE }
   const name = nextFreeName(sessions.map((s) => s.name))
-  const command = attachCommand(name, { cwd: opts.cwd, input: opts.input })
+  const command = attachCommand(name, { cwd: opts.cwd, input: opts.input, mark: markValue('t', opts.hostId) })
   const id = await openTerminal(sender, { ...opts, command, cwd: undefined, input: undefined }, { persistent: true })
   return { id, session: name }
 }

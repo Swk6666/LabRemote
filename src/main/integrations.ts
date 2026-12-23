@@ -3,8 +3,10 @@ import { app, shell } from 'electron'
 import { promises as fs, existsSync, accessSync, constants as fsConst } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import type { HostConfig } from '../shared/types'
+import { isPublicMachine } from '../shared/real-name'
+import { markEnv } from './marker'
 import { store } from './store'
 import { activeRoute, candidates, ensureFresh } from './routes'
 
@@ -65,7 +67,25 @@ async function writeKnownHosts(): Promise<string> {
   return p
 }
 
-function buildBlock(keyFiles: Map<string, string>, knownHosts: string): string {
+let setEnvOk: Promise<boolean> | null = null
+/** SetEnv 从 OpenSSH 7.8 起才有，旧版见到不认识的选项会直接报错、谁都连不上，所以先看版本 */
+function sshHasSetEnv(): Promise<boolean> {
+  setEnvOk ??= new Promise((resolve) =>
+    execFile('ssh', ['-V'], { timeout: 5000, windowsHide: true }, (_e, stdout, stderr) => {
+      const m = /OpenSSH_(?:for_Windows_)?(\d+)\.(\d+)/.exec(`${stderr}${stdout}`)
+      resolve(!!m && (Number(m[1]) > 7 || (Number(m[1]) === 7 && Number(m[2]) >= 8)))
+    })
+  )
+  return setEnvOk
+}
+
+/** 系统终端、VS Code 走系统 ssh：连公用机时也带上身份标记（见 marker.ts） */
+export async function sshMark(h: HostConfig): Promise<string | undefined> {
+  if (!isPublicMachine(h) || h.os === 'windows' || !(await sshHasSetEnv())) return undefined
+  return Object.entries(markEnv(h.id)).map(([k, v]) => `${k}=${v}`)[0]
+}
+
+function buildBlock(keyFiles: Map<string, string>, knownHosts: string, marks: Map<string, string | undefined>): string {
   const hosts = store.getFull().hosts
   const out: string[] = [BEGIN]
   for (const h of hosts) {
@@ -87,6 +107,7 @@ function buildBlock(keyFiles: Map<string, string>, knownHosts: string): string {
     }
     out.push(`  UserKnownHostsFile ${pathForConfig(knownHosts)} ~/.ssh/known_hosts`)
     out.push('  ServerAliveInterval 30')
+    if (marks.get(h.id)) out.push(`  SetEnv ${marks.get(h.id)}`)
     out.push('')
   }
   out.push(END)
@@ -116,7 +137,8 @@ export async function writeSshConfig(): Promise<string> {
   const file = join(dir, 'config')
   const keyFiles = await writeKeyFiles()
   const known = await writeKnownHosts()
-  const block = buildBlock(keyFiles, known)
+  const marks = new Map(await Promise.all(store.getFull().hosts.map(async (h) => [h.id, await sshMark(h)] as const)))
+  const block = buildBlock(keyFiles, known, marks)
   let text = existsSync(file) ? await fs.readFile(file, 'utf8') : ''
   const start = text.indexOf(BEGIN)
   const end = text.indexOf(END)

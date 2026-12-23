@@ -26,7 +26,7 @@ export function UsageCard({ host, visible }: { host: HostConfig; visible: boolea
     <div className="card usage-card">
       <div className="card-title">
         <Tile icon="eye" color="purple" /> 谁在用
-        <span className="muted small">通过 SSH 登录启动的进程和占用</span>
+        <span className="muted small">谁启动了什么、占用多少</span>
       </div>
       {error && (
         <div className="row">
@@ -44,7 +44,7 @@ export function UsageCard({ host, visible }: { host: HostConfig; visible: boolea
       {usage?.people.map((p) => (
         <Person key={p.id} p={p} />
       ))}
-      {usage && !usage.people.length && <div className="muted small">现在没有人在这台机器上运行程序</div>}
+      {usage && !usage.people.length && <div className="muted small">现在没有人在用这台机器</div>}
       {!!usage?.otherAccounts.length && (
         <div className="muted small">
           另有其他系统账号的进程，当前账号没有权限看是谁启动的：{usage.otherAccounts.map((o) => `${o.user}（${o.count} 个）`).join('、')}
@@ -61,6 +61,7 @@ function Person({ p }: { p: UsagePerson }) {
     <div className="usage-person">
       <div className="usage-head">
         <b>{p.name}</b>
+        {p.desktop && <span className="pill ok">正在用远程桌面</span>}
         {p.via === 'addr' && (
           <span className="pill" title="没有登录记录可查，按来源地址推断">
             按地址推断

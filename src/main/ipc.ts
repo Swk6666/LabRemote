@@ -6,7 +6,9 @@ import * as ssh from './ssh'
 import * as docker from './docker'
 import * as monitor from './monitor'
 import { getUsage } from './usage'
-import { markEnv } from './marker'
+import { markEnv, requireRealName } from './marker'
+import { initPresence } from './presence'
+import { CONTROL_CALLS, isRealName, normalizeName } from '../shared/real-name'
 import * as sftp from './sftp'
 import * as transfers from './transfers'
 import * as conflicts from './conflicts'
@@ -35,9 +37,13 @@ import * as overlay from './overlay'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Handler = (e: IpcMainInvokeEvent, ...args: any[]) => unknown
 
+const controls = new Set<string>(CONTROL_CALLS)
+
 function handle(channel: string, fn: Handler): void {
   ipcMain.handle(channel, async (e, ...args) => {
     try {
+      // 第一个参数是主机 ID（打开终端的是带 hostId 的对象）
+      if (controls.has(channel)) requireRealName(typeof args[0] === 'string' ? args[0] : (args[0] as { hostId: string }).hostId)
       return { ok: true, data: await fn(e, ...args) }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
@@ -127,8 +133,14 @@ export function registerIpc(): void {
   handle('settings:get', () => store.getSettings())
   handle('settings:update', (_e, patch: Partial<LocalSettings>) => {
     const { hasSyncPassword: _h, ...rest } = patch
+    if (rest.memberName) {
+      rest.memberName = normalizeName(rest.memberName)
+      if (!isRealName(rest.memberName)) throw new Error('真名要填两个或三个汉字')
+    }
     const s = store.updateSettings(rest)
     if ('autoSync' in patch) sync.startAutoSync()
+    // ssh 配置里也带着名字
+    if ('memberName' in patch) void integ.refreshSshConfigIfManaged().catch(() => {})
     return s
   })
   handle('settings:chooseMoonlight', async (e) => {
@@ -171,7 +183,7 @@ export function registerIpc(): void {
     const r = await ssh.exec(hostId, 'echo "$(whoami)@$(hostname)"; uname -srm', { timeoutMs: 15000 })
     return r.stdout.trim()
   })
-  handle('ssh:exec', (_e, hostId: string, command: string) => ssh.exec(hostId, command, { timeoutMs: 120000, env: markEnv() }))
+  handle('ssh:exec', (_e, hostId: string, command: string) => ssh.exec(hostId, command, { timeoutMs: 120000, env: markEnv(hostId) }))
   handle('ssh:disconnect', (_e, hostId: string) => {
     fwd.stopAllForHost(hostId)
     ssh.dropShared(hostId)
@@ -445,6 +457,7 @@ export function registerIpc(): void {
   device.initDevice()
   peersync.initPeerSync()
   overlay.initOverlay()
+  initPresence()
   routes.routeEvents.on('changed', (hostId: string) => broadcast('net:routeChanged', hostId))
   // 已经写入过 ~/.ssh/config 的话，主机地址等变化（包括从其他电脑同步过来的）自动更新那个区块，ssh lab 一直可用
   let sshCfgTimer: ReturnType<typeof setTimeout> | null = null

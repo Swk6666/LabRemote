@@ -35,6 +35,8 @@ export interface AppState {
   selectedHostId: string | null
   selectHost: (id: string) => void
   openTerminal: (o: OpenTermOptions) => void
+  /** 用公用机之前确认填过真名，没填就弹窗问；用户取消时返回 false */
+  ensureRealName: (hostId: string) => Promise<boolean>
   /** 会话在「终端会话」页被改名后，同步已打开的标签（否则重连会找不到会话） */
   sessionRenamed: (hostId: string, from: string, to: string) => void
   editHost: (host: HostConfig | null) => void

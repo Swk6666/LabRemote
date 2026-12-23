@@ -118,7 +118,7 @@ export function logsCommand(hostId: string, id: string, tail = 300): string {
 export function shellCommand(hostId: string, id: string, user?: string): string {
   const u = user ? `-u ${checkRef(user)} ` : ''
   // 优先 bash，没有就用 sh
-  return `${dockerCmd(hostId)} exec -it -e ${MARK_VAR}=${markValue('c')} ${u}${checkRef(id)} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'`
+  return `${dockerCmd(hostId)} exec -it -e ${MARK_VAR}=${markValue('c', hostId)} ${u}${checkRef(id)} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'`
 }
 
 export function pullCommand(hostId: string, image: string): string {

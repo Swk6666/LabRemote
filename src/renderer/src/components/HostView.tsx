@@ -26,7 +26,7 @@ const SUBS: [Sub, string, string][] = [
 ]
 
 export function HostView({ host }: { host: HostConfig }) {
-  const { probes, streamingHosts, discovery, openTerminal, editHost } = useApp()
+  const { probes, streamingHosts, discovery, openTerminal, ensureRealName, editHost } = useApp()
   const { toast, confirm } = useUi()
   const installer = useMoonlightInstall()
   const [sub, setSub] = useState<Sub>('overview')
@@ -34,6 +34,7 @@ export function HostView({ host }: { host: HostConfig }) {
 
   // 远程桌面：没装 Moonlight 就先装上（问一句），如果检测到桌面正被他人占用则先提醒防止误顶下线
   const openDesktop = async (): Promise<void> => {
+    if (!(await ensureRealName(host.id))) return
     if (!ownStreaming && probes[host.id]?.sunshineBusy) {
       const ok = await confirm(
         `检测到当前已有人正在串流「${host.name}」的远程桌面，继续连接可能会把对方顶下线。仍要连接吗？`,

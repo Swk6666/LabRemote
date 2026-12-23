@@ -4,6 +4,7 @@
 // 2. 公用服务器（例如实验室共享 GPU 机 bit-MS-7F04）：一键开启只读广播模式，绝不同步或保存任何人的个人配置与密钥。
 import { useCallback, useEffect, useState } from 'react'
 import { OS_LABEL, type LocalDevice, type SharedHostCard } from '../../../shared/types'
+import { isRealName, normalizeName } from '../../../shared/real-name'
 import { api, errMsg } from '../api'
 import { useApp } from '../context'
 import { BackgroundOptions } from './BackgroundOptions'
@@ -197,20 +198,24 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
           {groups.length > 0 && (
             <div className="form-grid">
               <Field
-                label="我的名字（给公用机的管理员看）"
+                label="我的真名（给公用机的管理员看）"
                 wide
-                hint="管理员的「谁在用」里会显示这个名字，以及你通过 LabRemote 启动的程序名和占用，不显示完整命令。改名后新开的终端才会用新名字"
+                hint="两个或三个汉字，没填的话第一次使用公用机时会问。管理员的「谁在用」里会显示这个名字，以及你启动的程序名和占用，不显示完整命令。改名后新开的终端才会用新名字"
               >
                 <input
                   className="input"
                   value={memberName}
-                  maxLength={30}
                   onChange={(e) => setMemberName(e.target.value)}
                   onBlur={() => {
-                    const v = memberName.trim()
-                    if (v !== (settings.memberName ?? '')) void api.settings.update({ memberName: v || undefined }).catch((e) => toast(errMsg(e), 'error'))
+                    const old = settings.memberName ?? ''
+                    const v = normalizeName(memberName)
+                    // 填得不对就改回原来的；填过之后不能清空
+                    const good = isRealName(v)
+                    setMemberName(good ? v : old)
+                    if (v !== old && !good) toast('真名要填两个或三个汉字', 'error')
+                    else if (v !== old) void api.settings.update({ memberName: v }).then(() => toast('已保存真名', 'ok')).catch((e) => toast(errMsg(e), 'error'))
                   }}
-                  placeholder={`不填就显示 ${device.username}@${device.hostname}`}
+                  placeholder="例如：张三"
                 />
               </Field>
             </div>

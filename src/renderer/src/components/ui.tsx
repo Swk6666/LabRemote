@@ -415,6 +415,9 @@ interface DialogState {
   danger?: boolean
   password?: boolean
   defaultValue?: string
+  placeholder?: string
+  /** 返回错误说明就不让确定，null 表示没问题 */
+  validate?: (v: string) => string | null
   okText?: string
   cancelText?: string
   choices?: Choice[]
@@ -424,7 +427,7 @@ interface DialogState {
 interface UiApi {
   toast: (text: string, kind?: Toast['kind']) => void
   confirm: (message: ReactNode, opts?: { title?: string; danger?: boolean; okText?: string }) => Promise<boolean>
-  prompt: (message: ReactNode, opts?: { title?: string; defaultValue?: string; password?: boolean; okText?: string }) => Promise<string | null>
+  prompt: (message: ReactNode, opts?: { title?: string; defaultValue?: string; placeholder?: string; validate?: (v: string) => string | null; password?: boolean; okText?: string }) => Promise<string | null>
   /** 几个选项里选一个；取消返回 null */
   choose: (message: ReactNode, opts: { title?: string; choices: Choice[]; cancelText?: string }) => Promise<string | null>
 }
@@ -443,6 +446,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
   const [dialog, setDialog] = useState<DialogState | null>(null)
   const [value, setValue] = useState('')
+  /** 点过确定但没通过检查：开始在输入框下面显示原因 */
+  const [tried, setTried] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const toast = useCallback((text: string, kind: Toast['kind'] = 'info') => {
@@ -460,6 +465,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
     (message, opts = {}) =>
       new Promise((resolve) => {
         setValue(opts.defaultValue ?? '')
+        setTried(false)
         setDialog({ kind: 'prompt', message, ...opts, resolve: (v) => resolve(typeof v === 'string' ? v : null) })
       }),
     []
@@ -478,6 +484,13 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const close = (v: string | boolean | null): void => {
     dialog?.resolve(v)
     setDialog(null)
+  }
+  const problem = dialog?.kind === 'prompt' ? (dialog.validate?.(value) ?? null) : null
+  const submit = (): void => {
+    if (problem) {
+      setTried(true)
+      inputRef.current?.focus()
+    } else close(dialog?.kind === 'confirm' ? true : value)
   }
 
   return (
@@ -512,7 +525,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
                 <button
                   className={`btn ${dialog.danger ? 'danger' : 'primary'}`}
                   autoFocus={dialog.kind === 'confirm'}
-                  onClick={() => close(dialog.kind === 'confirm' ? true : value)}
+                  onClick={submit}
                 >
                   {dialog.okText ?? '确定'}
                 </button>
@@ -522,14 +535,19 @@ export function UiProvider({ children }: { children: ReactNode }) {
         >
           <div className="dialog-msg">{dialog.message}</div>
           {dialog.kind === 'prompt' && (
-            <input
-              ref={inputRef}
-              className="input"
-              type={dialog.password ? 'password' : 'text'}
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && close(value)}
-            />
+            <>
+              <input
+                ref={inputRef}
+                className={`input ${tried && problem ? 'invalid' : ''}`}
+                type={dialog.password ? 'password' : 'text'}
+                value={value}
+                placeholder={dialog.placeholder}
+                onChange={(e) => setValue(e.target.value)}
+                // 用输入法打字时，回车是选字，不是确定
+                onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && submit()}
+              />
+              {tried && problem && <div className="dialog-problem">{problem}</div>}
+            </>
           )}
         </Modal>
       )}

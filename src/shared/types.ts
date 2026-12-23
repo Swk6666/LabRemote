@@ -264,7 +264,7 @@ export interface LocalSettings {
   sharedHostServer?: SharedHostServerInfo
   /** 关掉窗口后留在系统托盘继续运行（Linux / Windows）；不设置时，公用服务器留下、其他电脑退出 */
   keepRunning?: boolean
-  /** 我的名字：公用机的管理员在「谁在用」里看到的称呼；不填就显示「用户名@电脑名」 */
+  /** 我的真名（两个或三个汉字）：用公用机之前要填，管理员在「谁在用」里看到的就是它 */
   memberName?: string
   /** 已经提示过「还在后台运行」 */
   keepRunningHinted?: boolean
@@ -715,6 +715,8 @@ export interface UsagePerson {
   /** 名字以外的补充：电脑名、来源地址 */
   detail?: string
   via: UsageVia
+  /** 正在用这台机器的远程桌面 */
+  desktop: boolean
   cpu: number
   mem: number
   gpuMem: number

@@ -430,7 +430,7 @@ export async function openTerminal(sender: WebContents, opts: TermOpenOptions, e
   }
   client.on('error', (e) => finish(`连接错误：${e.message}`, true))
   client.on('close', () => finish('连接已断开', !gotExit))
-  const env = markEnv()
+  const env = markEnv(opts.hostId)
   if (opts.command) client.exec(opts.command, { pty, env }, onStream)
   else client.shell(pty, { env }, onStream)
   return id

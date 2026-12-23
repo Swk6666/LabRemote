@@ -418,6 +418,7 @@ async function main(): Promise<void> {
       username: string
       identityFile?: string
       knownHosts: string
+      setEnv?: string
       routeLabel: string
       latency: number | null
     }>(ctl, 'ssh.target', { target: target ?? '' })
@@ -428,6 +429,7 @@ async function main(): Promise<void> {
     console.error(c.dim(`连接 ${t.name}（${t.routeLabel} · ${t.address}:${t.port}${t.latency != null ? ` · ${t.latency} ms` : ''}）...`))
     const args = ['-p', String(t.port), '-o', `UserKnownHostsFile=${t.knownHosts}`, '-o', 'ServerAliveInterval=30']
     if (t.identityFile) args.push('-i', t.identityFile, '-o', 'IdentitiesOnly=yes')
+    if (t.setEnv) args.push('-o', `SetEnv=${t.setEnv}`)
     args.push(t.username ? `${t.username}@${t.address}` : t.address)
     const child = spawn('ssh', args, { stdio: 'inherit' })
     child.on('exit', (code) => process.exit(code ?? 0))
@@ -712,7 +714,7 @@ async function main(): Promise<void> {
       const key = positional[2]
       const val = positional[3]
       if (!key || val === undefined) {
-        throw new Error('用法：labremote settings set <appearance|terminalFontSize|sshAliasPrefix|autoSync|streamBall|moonlightPath> <值>')
+        throw new Error('用法：labremote settings set <appearance|terminalFontSize|sshAliasPrefix|autoSync|streamBall|moonlightPath|realName> <值>')
       }
       const patch: Record<string, unknown> = {}
       const boolVal = (v: string): boolean => ['true', '1', 'on', 'yes'].includes(v.toLowerCase())
@@ -722,6 +724,7 @@ async function main(): Promise<void> {
       else if (key === 'autoSync' || key === 'auto-sync') patch.autoSync = boolVal(val)
       else if (key === 'streamBall' || key === 'stream-ball') patch.streamBall = boolVal(val)
       else if (key === 'moonlightPath' || key === 'moonlight-path') patch.moonlightPath = val === 'auto' || val === 'none' ? '' : val
+      else if (key === 'realName' || key === 'real-name') patch.memberName = val
       else throw new Error(`未知设置项：${key}`)
       const r = await rpc(ctl, 'settings.update', patch)
       if (asJson) console.log(JSON.stringify(r, null, 2))

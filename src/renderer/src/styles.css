@@ -1792,6 +1792,11 @@ input[type='radio'] {
 .dialog-msg + .input {
   width: 100%;
 }
+.dialog-problem {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--red-text);
+}
 
 /* 设置：左侧是带彩色图标的导航（系统设置风格） */
 .settings {

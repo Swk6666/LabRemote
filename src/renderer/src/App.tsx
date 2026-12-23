@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedKeyChange, TransferJob } from '../../shared/types'
-import { api, formatTime } from './api'
+import { isRealName, needsRealName, normalizeName } from '../../shared/real-name'
+import { api, errMsg, formatTime, setRealNameAsker } from './api'
 import { AppCtx, type AppState, type OpenTermOptions } from './context'
 import { Sidebar } from './components/Sidebar'
 import { HostView } from './components/HostView'
@@ -23,7 +24,7 @@ interface TermTab extends OpenTermOptions {
 let tabSeq = 0
 
 export function App({ initial }: { initial: { config: PublicConfig; settings: LocalSettings; forwards: ActiveForward[] } }) {
-  const { toast, choose } = useUi()
+  const { toast, choose, prompt } = useUi()
   const [config, setConfig] = useState(initial.config)
   const [settings, setSettings] = useState(initial.settings)
   const [forwards, setForwards] = useState(initial.forwards)
@@ -218,8 +219,47 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   const tabsRef = useRef({ tabs, active })
   tabsRef.current = { tabs, active }
 
+  // 真名：同时有几个操作要问，只弹一个窗
+  const askingName = useRef<Promise<boolean> | null>(null)
+  const askRealName = useCallback(
+    (hostId: string): Promise<boolean> => {
+      askingName.current ??= prompt(
+        <>
+          <p>「{config.hosts.find((h) => h.id === hostId)?.name ?? '这台机器'}」是大家共用的公用机，使用前请填写你的真名。</p>
+          <p className="muted small">管理员会看到这个名字，以及你在上面启动了什么程序、占用多少。只需要填一次。</p>
+        </>,
+        {
+          title: '填写真名',
+          placeholder: '两个或三个汉字，例如：张三',
+          validate: (v) => (isRealName(normalizeName(v)) ? null : '请填写两个或三个汉字的真名')
+        }
+      )
+        .then(async (v) => {
+          if (v === null) return false
+          setSettings(await api.settings.update({ memberName: normalizeName(v) }))
+          return true
+        })
+        .finally(() => {
+          askingName.current = null
+        })
+      return askingName.current
+    },
+    [config.hosts, prompt]
+  )
+  useEffect(() => setRealNameAsker(askRealName), [askRealName])
+
+  const ensureRealName = useCallback(
+    async (hostId: string): Promise<boolean> => {
+      const host = config.hosts.find((h) => h.id === hostId)
+      return !host || !needsRealName(host, settings.memberName) || askRealName(hostId)
+    },
+    [config.hosts, settings.memberName, askRealName]
+  )
+
   const openTerminal = useCallback(
-    (o: OpenTermOptions) => {
+    async (o: OpenTermOptions) => {
+      // 先问好再开标签，取消时不会留下一个空标签
+      if (!(await ensureRealName(o.hostId))) return
       const host = config.hosts.find((h) => h.id === o.hostId)
       const { tabs: ts } = tabsRef.current
       // 已经在某个标签里打开的 tmux 会话，直接切过去
@@ -238,7 +278,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       setTabs((t) => [...t, { ...o, persistent, key, baseTitle, title }])
       setActive(key)
     },
-    [config.hosts]
+    [config.hosts, ensureRealName]
   )
 
   const withSession = (t: TermTab, session: string | undefined): TermTab => ({
@@ -304,7 +344,8 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     openConflicts: () => setShowConflicts(true),
     selectedHostId,
     selectHost,
-    openTerminal,
+    openTerminal: (o) => void openTerminal(o).catch((e) => toast(errMsg(e), 'error')),
+    ensureRealName,
     sessionRenamed,
     editHost: (host) => setEditor({ host }),
     openSettings: (tab) => setSettingsTab(tab ?? 'sync'),

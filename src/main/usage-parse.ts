@@ -10,6 +10,8 @@
 import type { HostUsage, UsagePerson, UsageRow, UsageVia } from '../shared/types'
 
 export const MARK_VAR = 'LC_LABREMOTE'
+/** 用远程桌面时留在服务器上的小进程（见 presence.ts），命令行以它结尾 */
+export const DESKTOP_TAG = 'labremote-desktop'
 
 /** d = 直接打开的终端或执行的命令，t = LabRemote 给 tmux 会话单独写的，c = 进容器时带进去的 */
 export type MarkVia = 'd' | 't' | 'c'
@@ -404,7 +406,7 @@ const heavier = (a: { gpuMem: number; cpu: number; mem: number }, b: typeof a): 
 
 export function summarize(raw: RawUsage, known: Known): HostUsage {
   const { who, mine } = resolve(raw, known)
-  const groups = new Map<string, { who: Who; ips: Set<string>; rows: Map<string, UsageRow> }>()
+  const groups = new Map<string, { who: Who; ips: Set<string>; desktop: boolean; rows: Map<string, UsageRow> }>()
   const others = new Map<string, number>()
 
   const idOf = personIds(who.values())
@@ -428,9 +430,13 @@ export function summarize(raw: RawUsage, known: Known): HostUsage {
     // 按地址推断出来的人可能只剩名字可用
     const id = w.via === 'addr' && w.name !== w.device ? `n:${w.name}` : idOf(w)
     let g = groups.get(id)
-    if (!g) groups.set(id, (g = { who: w, ips: new Set(), rows: new Map() }))
+    if (!g) groups.set(id, (g = { who: w, ips: new Set(), desktop: false, rows: new Map() }))
     else if (CERTAINTY.indexOf(w.via) < CERTAINTY.indexOf(g.who.via)) g.who = w
     if (p.conn) g.ips.add(p.conn.split(' ')[0])
+    if (p.args.endsWith(` ${DESKTOP_TAG}`)) {
+      g.desktop = true
+      continue
+    }
 
     const session = p.tmux !== undefined && !p.ctr ? raw.tmux.get(p.tmux) : undefined
     const where = p.ctr
@@ -462,6 +468,7 @@ export function summarize(raw: RawUsage, known: Known): HostUsage {
       // 密钥备注可能是很久以前在别的电脑上起的，写上来源地址好核对
       detail: g.who.detail ?? (g.who.via === 'key' || g.who.via === 'addr' ? `来自 ${[...g.ips].slice(0, 3).join('、')}` : undefined),
       via: g.who.via,
+      desktop: g.desktop,
       cpu: sum('cpu'),
       mem: sum('mem'),
       gpuMem: sum('gpuMem'),

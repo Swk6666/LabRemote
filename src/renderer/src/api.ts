@@ -1,4 +1,5 @@
 import type { Api } from '../../shared/api'
+import { CONTROL_CALLS, NEED_REAL_NAME } from '../../shared/real-name'
 
 declare global {
   interface Window {
@@ -6,7 +7,38 @@ declare global {
   }
 }
 
-export const api: Api = window.api
+/** 弹窗问真名（App 里设置）；填好返回 true，取消返回 false */
+let askRealName: (hostId: string) => Promise<boolean> = async () => false
+export const setRealNameAsker = (f: typeof askRealName): void => {
+  askRealName = f
+}
+
+type AnyFn = (...args: unknown[]) => Promise<unknown>
+
+/** 在公用机上动手的操作：主进程说还没填真名时弹窗问，填完接着做刚才的操作 */
+function withRealName(src: Api): Api {
+  const out = { ...src } as unknown as Record<string, Record<string, AnyFn>>
+  for (const name of CONTROL_CALLS) {
+    const [group, fn] = name.split(':')
+    const raw = out[group][fn]
+    out[group] = {
+      ...out[group],
+      [fn]: async (...args) => {
+        try {
+          return await raw(...args)
+        } catch (e) {
+          if (!(e instanceof Error) || !e.message.startsWith(NEED_REAL_NAME)) throw e
+          const hostId = typeof args[0] === 'string' ? args[0] : (args[0] as { hostId: string }).hostId
+          if (!(await askRealName(hostId))) throw new Error('没有填写真名，已取消')
+          return raw(...args)
+        }
+      }
+    }
+  }
+  return out as unknown as Api
+}
+
+export const api: Api = withRealName(window.api)
 
 // 所有终端共用一个数据订阅，按终端 id 分发；在处理函数注册前到达的数据先缓存
 type DataFn = (d: Uint8Array) => void

@@ -18,7 +18,8 @@ import {
   type PortForward
 } from '../shared/types'
 import { store } from './store'
-import { markEnv } from './marker'
+import { markEnv, requireRealName } from './marker'
+import { isRealName, normalizeName } from '../shared/real-name'
 import * as routes from './routes'
 import * as ssh from './ssh'
 import * as keys from './keys'
@@ -297,6 +298,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
 
     case 'ssh.target': {
       const h = resolveHost(String(params.target ?? ''))
+      requireRealName(h.id)
       await routes.ensureFresh(h.id)
       await integ.writeSshConfig()
       const active = routes.activeRoute(h.id)
@@ -311,6 +313,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         username: h.username,
         identityFile,
         knownHosts: join(store.dataDir, 'known_hosts'),
+        setEnv: await integ.sshMark(h),
         routeLabel: active?.label ?? '直连',
         latency: active?.latency ?? null
       }
@@ -320,12 +323,14 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const h = resolveHost(String(params.target ?? ''))
       const command = String(params.command ?? '').trim()
       if (!command) throw new Error('命令为空')
-      const res = await ssh.exec(h.id, command, { timeoutMs: 120000, env: markEnv() })
+      requireRealName(h.id)
+      const res = await ssh.exec(h.id, command, { timeoutMs: 120000, env: markEnv(h.id) })
       return { host: h.name, ...res }
     }
 
     case 'desktop.start': {
       const h = resolveHost(String(params.target ?? ''))
+      requireRealName(h.id)
       const appName = typeof params.app === 'string' && params.app.trim() ? params.app.trim() : undefined
       const message = await moon.stream(h.id, appName)
       return { host: h.name, message, active: routes.activeRoute(h.id) }
@@ -461,9 +466,14 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       if (typeof params.autoSync === 'boolean') patch.autoSync = params.autoSync
       if (typeof params.streamBall === 'boolean') patch.streamBall = params.streamBall
       if (typeof params.moonlightPath === 'string') patch.moonlightPath = params.moonlightPath || undefined
+      if (typeof params.memberName === 'string') {
+        patch.memberName = normalizeName(params.memberName)
+        if (!isRealName(patch.memberName)) throw new Error('真名要填两个或三个汉字')
+      }
       if (Object.keys(patch).length) {
         store.updateSettings(patch)
         if (patch.autoSync !== undefined) sync.startAutoSync()
+        if (patch.memberName) await integ.refreshSshConfigIfManaged().catch(() => {})
       }
       if (Array.isArray(params.meshPeers)) {
         store.setMeshPeers(params.meshPeers.map(String))
