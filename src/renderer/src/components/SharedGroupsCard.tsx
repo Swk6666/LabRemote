@@ -10,7 +10,7 @@ import { BackgroundOptions } from './BackgroundOptions'
 import { AsyncButton, Field, Icon, Tile, useUi } from './ui'
 
 export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; onReload: () => Promise<unknown> }) {
-  const { config, selectHost, refreshProbes } = useApp()
+  const { config, settings, selectHost, refreshProbes } = useApp()
   const { toast, confirm } = useUi()
   const groups = config.sharedGroups ?? []
   const srv = device.sharedServer
@@ -19,6 +19,7 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
   const [joinName, setJoinName] = useState('实验室公用机')
   const [joinPass, setJoinPass] = useState('')
   const [showJoinPass, setShowJoinPass] = useState(false)
+  const [memberName, setMemberName] = useState(settings.memberName ?? '')
 
   const [cards, setCards] = useState<SharedHostCard[]>([])
   const [scanning, setScanning] = useState(false)
@@ -190,6 +191,28 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
                   </div>
                 )
               })}
+            </div>
+          )}
+
+          {groups.length > 0 && (
+            <div className="form-grid">
+              <Field
+                label="我的名字（给公用机的管理员看）"
+                wide
+                hint="管理员的「谁在用」里会显示这个名字，以及你通过 LabRemote 启动的程序名和占用，不显示完整命令。改名后新开的终端才会用新名字"
+              >
+                <input
+                  className="input"
+                  value={memberName}
+                  maxLength={30}
+                  onChange={(e) => setMemberName(e.target.value)}
+                  onBlur={() => {
+                    const v = memberName.trim()
+                    if (v !== (settings.memberName ?? '')) void api.settings.update({ memberName: v || undefined }).catch((e) => toast(errMsg(e), 'error'))
+                  }}
+                  placeholder={`不填就显示 ${device.username}@${device.hostname}`}
+                />
+              </Field>
             </div>
           )}
 

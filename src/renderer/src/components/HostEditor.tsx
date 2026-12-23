@@ -211,6 +211,13 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
               标记为公用共享主机（单向接入，不向它写入个人同步信箱）
             </label>
           </Field>
+          {(!draft.os || draft.os === 'linux') && (
+            <Field label="管理员" wide hint="只显示程序名和占用，不显示完整命令">
+              <label className="check">
+                <input type="checkbox" checked={!!draft.isAdmin} onChange={(e) => set({ isAdmin: e.target.checked || undefined })} /> 这台机器由我管理：在概览里显示「谁在用」，列出每个人启动的进程和占用
+              </label>
+            </Field>
+          )}
           <Field label="备注" wide>
             <textarea className="input" rows={2} value={draft.notes ?? ''} onChange={(e) => set({ notes: e.target.value })} />
           </Field>

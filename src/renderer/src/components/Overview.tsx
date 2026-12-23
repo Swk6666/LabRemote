@@ -6,26 +6,9 @@ import { useApp } from '../context'
 import { AsyncButton, Bar, Icon, Ring, Spinner, Tile, useUi } from './ui'
 import { useDiscoveryActions } from './DiscoveryBar'
 import { useMoonlightInstall } from './MoonlightInstall'
+import { UsageCard } from './UsageCard'
+import { usePolling } from '../usePolling'
 import { hostPort, hostStatus, ROUTE_COLOR, ROUTE_ICON, hostFeatures } from '../hostStatus'
-
-function usePolling(fn: () => Promise<void>, ms: number, enabled: boolean): void {
-  const fnRef = useRef(fn)
-  fnRef.current = fn
-  useEffect(() => {
-    if (!enabled) return
-    let stop = false
-    let timer: ReturnType<typeof setTimeout>
-    const tick = async (): Promise<void> => {
-      if (!document.hidden) await fnRef.current().catch(() => {})
-      if (!stop) timer = setTimeout(tick, ms)
-    }
-    void tick()
-    return () => {
-      stop = true
-      clearTimeout(timer)
-    }
-  }, [ms, enabled])
-}
 
 export function Overview({ host, visible }: { host: HostConfig; visible: boolean }) {
   const { probes, openTerminal } = useApp()
@@ -108,6 +91,7 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
         {live && <SystemCard stats={live} />}
       </div>
       {live && live.gpus.length > 0 && <GpuCard stats={live} />}
+      {live && host.isAdmin && <UsageCard host={host} visible={visible} />}
       {live && live.disks.length > 0 && (
         <div className="card">
           <div className="card-title">

@@ -835,6 +835,49 @@ p {
   stroke: var(--green);
 }
 
+.usage-person {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.usage-person + .usage-person {
+  border-top: 0.5px solid var(--sep);
+  padding-top: 12px;
+}
+.usage-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.usage-total {
+  font-size: 12.5px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+/* 每个人一张表，列宽固定才能上下对齐 */
+.usage-table {
+  table-layout: fixed;
+}
+.usage-table th:nth-child(1) {
+  width: 28%;
+}
+.usage-table th:nth-child(2) {
+  width: 20%;
+}
+.usage-table th:last-child {
+  width: 16%;
+}
+.usage-table td {
+  white-space: nowrap;
+}
+.usage-table .ellipsis {
+  max-width: none;
+}
+.usage-more {
+  align-self: flex-start;
+}
+
 .kv {
   display: grid;
   grid-template-columns: 84px 1fr;

@@ -809,6 +809,7 @@ async function main(): Promise<void> {
         autoDiscover: parseBoolOpt(flags['auto-discover']),
         sharedGroupId: flags['group'],
         isSharedHost: parseBoolOpt(flags['shared']),
+        isAdmin: parseBoolOpt(flags['admin']),
         moonlightEnabled: flags['no-moonlight'] ? false : parseBoolOpt(flags['moonlight']),
         moonlightApp: flags['app'],
         resolution: flags['resolution'],

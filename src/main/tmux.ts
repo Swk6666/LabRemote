@@ -3,6 +3,8 @@ import type { WebContents } from 'electron'
 import { TMUX_EXIT_DETACHED, TMUX_EXIT_GONE, type TermOpenOptions, type TermOpenResult, type TmuxSession } from '../shared/types'
 import { execScript, openTerminal, q } from './ssh'
 import { store } from './store'
+import { markValue } from './marker'
+import { MARK_VAR } from './usage-parse'
 
 /** LabRemote 自动创建的会话名前缀 */
 export const PREFIX = 'lr-'
@@ -73,6 +75,9 @@ function nextFreeName(existing: string[]): string {
  * tmux 客户端退出后如果会话还在（被分离了），以 TMUX_EXIT_DETACHED 退出，界面据此区分「分离」和「结束」
  * 只对 LabRemote 连接的会话开启鼠标模式（滚轮翻历史），不改 tmux 的全局设置。
  * 万一服务器上没有 tmux，退回普通登录 shell。
+ *
+ * 身份标记（见 marker.ts）要按会话单独写（-e，tmux 3.2 起支持）：同一个账号的人共用一个 tmux 服务，
+ * 先从环境里去掉它，免得第一个人的标记留在服务里，被算到后来所有人头上。
  */
 export function attachCommand(name: string, opts: { cwd?: string; input?: string; attachOnly?: boolean } = {}): string {
   const fallback = `printf "\\033[33m${NO_TMUX_NOTICE}\\033[0m\\n"; exec "\${SHELL:-/bin/sh}" -l`
@@ -82,13 +87,15 @@ export function attachCommand(name: string, opts: { cwd?: string; input?: string
   if (opts.attachOnly) {
     body = `${TMUX} has-session -t ${target} 2>/dev/null || exit ${TMUX_EXIT_GONE}; ${TMUX} attach-session -t ${target} \\; set-option -q mouse on; ${afterwards}`
   } else {
-    const parts = [`${TMUX} new-session -A -s ${decoded(name)}`]
+    const parts = [`${TMUX} new-session -A -s ${decoded(name)} $M`]
     if (opts.cwd) parts.push(`-c ${decoded(opts.cwd)}`)
     parts.push('\\; set-option -q mouse on')
     // 新会话里自动输入的命令（快捷命令）；只在第一次打开时传入
     if (opts.input) parts.push(`\\; send-keys -l -- ${decoded(opts.input.replace(/[\r\n]+$/, ''))} \\; send-keys Enter`)
-    body = `${parts.join(' ')}; ${afterwards}`
+    const mark = `case "$(tmux -V)" in "tmux "[0-2].*|"tmux 3."[01]|"tmux 3."[01][a-z]) M=;; *) M="-e ${MARK_VAR}=${markValue('t')}";; esac`
+    body = `${mark}; ${parts.join(' ')}; ${afterwards}`
   }
+  body = `unset ${MARK_VAR}; ${body}`
   return `sh -c 'if command -v tmux >/dev/null 2>&1; then ${body}; else ${fallback}; fi'`
 }
 

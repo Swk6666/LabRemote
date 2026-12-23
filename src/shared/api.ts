@@ -34,6 +34,7 @@ import type {
   StreamPatch,
   SunshineInstallProgress,
   SystemStats,
+  HostUsage,
   TermOpenOptions,
   TermOpenResult,
   TextEncodingName,
@@ -148,6 +149,8 @@ export interface Api {
   }
   monitor: {
     stats(hostId: string): Promise<SystemStats>
+    /** 谁启动了哪些进程、占用多少（只给标记为管理员的主机用） */
+    usage(hostId: string): Promise<HostUsage>
   }
   sftp: {
     list(hostId: string, path: string): Promise<{ path: string; entries: SftpEntry[] }>

@@ -94,7 +94,8 @@ const api: Api = {
     pullCommand: call('docker:pullCommand')
   },
   monitor: {
-    stats: call('monitor:stats')
+    stats: call('monitor:stats'),
+    usage: call('monitor:usage')
   },
   sftp: {
     list: call('sftp:list'),

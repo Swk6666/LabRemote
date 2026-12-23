@@ -481,6 +481,7 @@ const LABELS: Record<string, string> = {
   notes: '备注',
   sharedGroupId: '所属分组',
   isSharedHost: '公用机标记',
+  isAdmin: '管理员标记',
   'moonlight.enabled': '远程桌面开关',
   'moonlight.host': '串流地址',
   'moonlight.app': '串流应用',

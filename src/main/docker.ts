@@ -2,6 +2,8 @@
 import type { ComposeProject, ContainerInfo, ContainerStats, ImageInfo } from '../shared/types'
 import { exec, q } from './ssh'
 import { store } from './store'
+import { markValue } from './marker'
+import { MARK_VAR } from './usage-parse'
 
 const SAFE_REF = /^[A-Za-z0-9][A-Za-z0-9_.\-:/@]*$/
 
@@ -116,7 +118,7 @@ export function logsCommand(hostId: string, id: string, tail = 300): string {
 export function shellCommand(hostId: string, id: string, user?: string): string {
   const u = user ? `-u ${checkRef(user)} ` : ''
   // 优先 bash，没有就用 sh
-  return `${dockerCmd(hostId)} exec -it ${u}${checkRef(id)} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'`
+  return `${dockerCmd(hostId)} exec -it -e ${MARK_VAR}=${markValue('c')} ${u}${checkRef(id)} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'`
 }
 
 export function pullCommand(hostId: string, image: string): string {

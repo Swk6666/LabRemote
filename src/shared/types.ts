@@ -108,6 +108,8 @@ export interface HostConfig {
    * 绝不向它推送个人同步信箱 ~/.labremote/sync.lrs，也不会从它拉取他人个人配置
    */
   isSharedHost?: boolean
+  /** 我是这台机器的管理员：在概览里显示「谁在用」（谁启动了哪些进程、占用多少） */
+  isAdmin?: boolean
 }
 
 /** 共享网络分组（脱敏，供界面显示；含密钥的完整版本仅保存在主进程 config.json） */
@@ -262,6 +264,8 @@ export interface LocalSettings {
   sharedHostServer?: SharedHostServerInfo
   /** 关掉窗口后留在系统托盘继续运行（Linux / Windows）；不设置时，公用服务器留下、其他电脑退出 */
   keepRunning?: boolean
+  /** 我的名字：公用机的管理员在「谁在用」里看到的称呼；不填就显示「用户名@电脑名」 */
+  memberName?: string
   /** 已经提示过「还在后台运行」 */
   keepRunningHinted?: boolean
 }
@@ -682,6 +686,48 @@ export interface SystemStats {
   gpuProcs: GpuProcess[]
   loggedInUsers: number
   sunshineActive: string
+}
+
+/** 「谁在用」里的一行：同一个人在同一个地方启动的同名程序合并成一行 */
+export interface UsageRow {
+  /** 程序名，解释器会带上脚本名（python train.py）；不含其他参数 */
+  label: string
+  /** 在哪里启动的：tmux 会话、容器、终端、SSH 登录 */
+  where: string
+  pids: number[]
+  /** 占用的 CPU，100 表示一个核 */
+  cpu: number
+  /** 字节 */
+  mem: number
+  /** MB */
+  gpuMem: number
+  gpus: number[]
+  /** 最早启动的那个进程已经运行了多久（秒） */
+  ageSec: number
+}
+
+/** 怎么认出来的：LabRemote 的标记 / 登录用的密钥 / 只能按来源地址推断 / 认不出 */
+export type UsageVia = 'mark' | 'key' | 'addr' | 'none'
+
+export interface UsagePerson {
+  id: string
+  name: string
+  /** 名字以外的补充：电脑名、来源地址 */
+  detail?: string
+  via: UsageVia
+  cpu: number
+  mem: number
+  gpuMem: number
+  /** 占用明显的 */
+  rows: UsageRow[]
+  /** 几乎不占资源的（空闲的 shell、后台小程序） */
+  idle: UsageRow[]
+}
+
+export interface HostUsage {
+  people: UsagePerson[]
+  /** 其他系统账号的进程：现在登录的账号没有权限看是谁启动的 */
+  otherAccounts: { user: string; count: number }[]
 }
 
 export interface SftpEntry {

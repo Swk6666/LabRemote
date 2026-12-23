@@ -5,6 +5,8 @@ import { store } from './store'
 import * as ssh from './ssh'
 import * as docker from './docker'
 import * as monitor from './monitor'
+import { getUsage } from './usage'
+import { markEnv } from './marker'
 import * as sftp from './sftp'
 import * as transfers from './transfers'
 import * as conflicts from './conflicts'
@@ -169,7 +171,7 @@ export function registerIpc(): void {
     const r = await ssh.exec(hostId, 'echo "$(whoami)@$(hostname)"; uname -srm', { timeoutMs: 15000 })
     return r.stdout.trim()
   })
-  handle('ssh:exec', (_e, hostId: string, command: string) => ssh.exec(hostId, command, { timeoutMs: 120000 }))
+  handle('ssh:exec', (_e, hostId: string, command: string) => ssh.exec(hostId, command, { timeoutMs: 120000, env: markEnv() }))
   handle('ssh:disconnect', (_e, hostId: string) => {
     fwd.stopAllForHost(hostId)
     ssh.dropShared(hostId)
@@ -201,6 +203,7 @@ export function registerIpc(): void {
 
   // ---- 监控 ----
   handle('monitor:stats', (_e, hostId: string) => monitor.getStats(hostId))
+  handle('monitor:usage', (_e, hostId: string) => getUsage(hostId))
 
   // ---- SFTP ----
   handle('sftp:list', (_e, hostId: string, path: string) => sftp.list(hostId, path))

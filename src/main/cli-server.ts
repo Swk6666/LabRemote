@@ -18,6 +18,7 @@ import {
   type PortForward
 } from '../shared/types'
 import { store } from './store'
+import { markEnv } from './marker'
 import * as routes from './routes'
 import * as ssh from './ssh'
 import * as keys from './keys'
@@ -319,7 +320,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const h = resolveHost(String(params.target ?? ''))
       const command = String(params.command ?? '').trim()
       if (!command) throw new Error('命令为空')
-      const res = await ssh.exec(h.id, command, { timeoutMs: 120000 })
+      const res = await ssh.exec(h.id, command, { timeoutMs: 120000, env: markEnv() })
       return { host: h.name, ...res }
     }
 
@@ -555,6 +556,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         draft.isSharedHost = true
       }
       if (typeof params.isSharedHost === 'boolean') draft.isSharedHost = params.isSharedHost || undefined
+      if (typeof params.isAdmin === 'boolean') draft.isAdmin = params.isAdmin || undefined
       if (typeof params.moonlightEnabled === 'boolean') draft.moonlight.enabled = params.moonlightEnabled
       if (typeof params.moonlightApp === 'string' && params.moonlightApp.trim()) draft.moonlight.app = params.moonlightApp.trim()
       if (typeof params.resolution === 'string') draft.moonlight.resolution = params.resolution

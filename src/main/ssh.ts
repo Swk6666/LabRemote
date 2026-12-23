@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import type { WebContents } from 'electron'
 import type { ExecResult, HostConfig, RouteKind, TermOpenOptions } from '../shared/types'
 import { store } from './store'
+import { markEnv } from './marker'
 
 export class SshError extends Error {
   /** 换一条线路可能就好了（网络不通、超时、指纹不符）；认证失败、私钥有问题这类换线路也没用 */
@@ -263,6 +264,7 @@ export interface ExecOptions {
   stdin?: string
   timeoutMs?: number
   maxBytes?: number
+  env?: Record<string, string>
 }
 
 export function execOn(c: Client, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
@@ -278,7 +280,7 @@ export function execOn(c: Client, command: string, opts: ExecOptions = {}): Prom
         reject(new SshError(`命令执行超时（${Math.round(ms / 1000)}s）：${command.slice(0, 80)}`))
       } else reject(new SshError('No response from server：服务器没有响应，连接可能已断开'))
     }, ms)
-    c.exec(command, (err, ch) => {
+    c.exec(command, opts.env ? { env: opts.env } : {}, (err, ch) => {
       if (settled) {
         ch?.close()
         return
@@ -428,8 +430,9 @@ export async function openTerminal(sender: WebContents, opts: TermOpenOptions, e
   }
   client.on('error', (e) => finish(`连接错误：${e.message}`, true))
   client.on('close', () => finish('连接已断开', !gotExit))
-  if (opts.command) client.exec(opts.command, { pty }, onStream)
-  else client.shell(pty, onStream)
+  const env = markEnv()
+  if (opts.command) client.exec(opts.command, { pty, env }, onStream)
+  else client.shell(pty, { env }, onStream)
   return id
 }
 
