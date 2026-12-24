@@ -180,6 +180,17 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
               <input type="checkbox" checked={draft.tmux !== false} onChange={(e) => set({ tmux: e.target.checked })} /> 「SSH 终端」默认使用 tmux 持久会话：断网、关闭标签、电脑睡眠后程序继续运行，重连回到原处
             </label>
           </Field>
+          <Field label="终端里的网页" wide hint="在终端里运行 Jupyter、TensorBoard 这类程序，出现 http://localhost:端口 时，经 SSH 映射到本机再用浏览器打开">
+            <select
+              className="input"
+              value={draft.webPages ?? 'ask'}
+              onChange={(e) => set({ webPages: e.target.value === 'ask' ? undefined : (e.target.value as HostConfig['webPages']) })}
+            >
+              <option value="ask">提示在本机打开</option>
+              <option value="open">直接在本机打开</option>
+              <option value="off">不提示</option>
+            </select>
+          </Field>
           <Field label="Docker 命令" hint="没有 docker 组权限可改为 sudo -n docker；也可以填 podman">
             <input className="input" value={draft.dockerCmd} onChange={(e) => set({ dockerCmd: e.target.value })} />
           </Field>

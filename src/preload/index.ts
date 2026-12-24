@@ -164,6 +164,8 @@ const api: Api = {
     start: call('forward:start'),
     stop: call('forward:stop'),
     open: call('forward:open'),
+    findPage: call('forward:findPage'),
+    openPage: call('forward:openPage'),
     openSunshineWeb: call('forward:openSunshineWeb'),
     onChanged: on('forward:changed'),
     failures: call('forward:failures'),

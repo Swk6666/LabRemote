@@ -13,6 +13,7 @@ import * as sftp from './sftp'
 import * as transfers from './transfers'
 import * as conflicts from './conflicts'
 import * as fwd from './forward'
+import * as webPages from './web-pages'
 import * as moon from './moonlight'
 import * as sunshine from './sunshine'
 import * as netTools from './net-tools'
@@ -267,6 +268,8 @@ export function registerIpc(): void {
     const scheme = fw.scheme && fw.scheme !== 'none' ? fw.scheme : 'http'
     await shell.openExternal(`${scheme}://127.0.0.1:${a.localPort}/`)
   })
+  handle('forward:findPage', (_e, hostId: string, port: number, session?: string) => webPages.findPage(hostId, port, session))
+  handle('forward:openPage', (_e, hostId: string, url: string, session?: string) => webPages.openPage(hostId, url, session))
   handle('forward:openSunshineWeb', async (_e, hostId: string) => {
     const h = store.getHost(hostId)
     const a = await fwd.startForward(hostId, {

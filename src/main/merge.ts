@@ -471,6 +471,7 @@ const LABELS: Record<string, string> = {
   alias: 'SSH 别名',
   dockerCmd: 'Docker 命令',
   tmux: '持久终端',
+  webPages: '终端里的网页',
   autoDiscover: '自动查找新 IP',
   discoverRanges: '额外查找范围',
   autoRoutes: '自动记录线路',
@@ -512,6 +513,7 @@ function showValue(cfg: FullConfig, path: string, side: Side): string {
   }
   if (field === 'sunshine.password') return '（密码，不显示）'
   if (field === 'jumpHostId' || field === 'wolRelayHostId') return cfg.hosts.find((h) => h.id === (v as string))?.name ?? '已删除的主机'
+  if (field === 'webPages') return v === 'open' ? '直接打开' : v === 'off' ? '不提示' : '提示在本机打开'
   if (field === 'sharedGroupId') return cfg.sharedGroups?.find((g) => g.id === (v as string))?.name ?? '已退出的分组'
   if (typeof v === 'boolean') return v ? '开' : '关'
   const text = typeof v === 'string' ? v : JSON.stringify(v)

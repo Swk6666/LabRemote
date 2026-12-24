@@ -5,6 +5,8 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import { TMUX_EXIT_DETACHED, TMUX_EXIT_GONE } from '../../../shared/types'
 import { api, errMsg, subscribeTerm, termWriter } from '../api'
+import { watchUrls } from '../webWatch'
+import { useWebPages, WebOffers } from './WebPages'
 
 /** 终端配色跟随外观：深色参考 macOS 深色系统色，浅色参考 GitHub Light（白色文字也看得清） */
 const DARK_THEME = {
@@ -59,6 +61,8 @@ const currentTheme = (): typeof DARK_THEME => (darkQuery.matches ? DARK_THEME : 
 const isMac = window.api.platform === 'darwin'
 const HINT_KEY = 'labremote.tmuxHintSeen'
 const MAX_RETRY = 40
+/** 连上已有会话后这么久之内看到的网页地址，算屏幕上本来就有的 */
+const REDRAW_MS = 3000
 
 type State = 'connecting' | 'open' | 'reconnecting' | 'closed' | 'done'
 
@@ -93,6 +97,11 @@ export function TerminalView(props: {
   const stateRef = useRef(state)
   stateRef.current = state
   const reconnectRef = useRef<() => void>(() => {})
+  // 容器里、一次性命令的终端不管：那里的 localhost 不一定是服务器自己
+  const watchWeb = !props.command
+  const web = useWebPages(props.hostId, () => sessionRef.current)
+  const webRef = useRef(web)
+  webRef.current = web
 
   useEffect(() => {
     const term = new Terminal({
@@ -108,7 +117,9 @@ export function TerminalView(props: {
     })
     const fit = new FitAddon()
     term.loadAddon(fit)
-    term.loadAddon(new WebLinksAddon((_e, uri) => void api.sys.openExternal(uri)))
+    term.loadAddon(new WebLinksAddon((_e, uri) => {
+        if (!watchWeb || !webRef.current.openLink(uri)) void api.sys.openExternal(uri)
+      }))
     term.open(ref.current!)
     termRef.current = term
     fitRef.current = fit
@@ -152,6 +163,8 @@ export function TerminalView(props: {
     let firstConnect = true
     let retry = 0
     let retryTimer: ReturnType<typeof setTimeout> | null = null
+    let redrawUntil = 0
+    const watcher = watchWeb ? watchUrls(term, (list) => webRef.current.found(list, Date.now() < redrawUntil)) : null
 
     const scheduleReconnect = (reason: string): void => {
       if (disposed) return
@@ -194,6 +207,7 @@ export function TerminalView(props: {
         firstConnect = false
         retry = 0
         idRef.current = r.id
+        if (reattach) redrawUntil = Date.now() + REDRAW_MS
         if (r.session && r.session !== sessionRef.current) {
           sessionRef.current = r.session
           setSession(r.session)
@@ -212,6 +226,7 @@ export function TerminalView(props: {
             idRef.current = null
             const s = sessionRef.current
             if (lost && s) return scheduleReconnect(reason)
+            webRef.current.clear()
             if (props.once) {
               setState('done')
               term.write(`\r\n\x1b[32m[命令已结束${reason ? '：' + reason : ''}] 可以关闭这个标签了\x1b[0m\r\n`)
@@ -291,6 +306,7 @@ export function TerminalView(props: {
       disposed = true
       if (retryTimer) clearTimeout(retryTimer)
       ro.disconnect()
+      watcher?.dispose()
       unsub?.()
       el.removeEventListener('mousedown', blockRight, true)
       el.removeEventListener('mouseup', blockRight, true)
@@ -344,6 +360,7 @@ export function TerminalView(props: {
     <div className="term-wrap" style={{ display: props.active ? 'flex' : 'none' }}>
       <div className="term" ref={ref} />
       {state === 'reconnecting' && <div className="term-status">重连中…</div>}
+      <WebOffers web={web} onDone={() => termRef.current?.focus()} />
       {state === 'closed' && (
         <button className="btn primary term-reconnect" onClick={() => reconnectRef.current()}>
           重新连接

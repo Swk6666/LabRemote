@@ -25,7 +25,7 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
 
   const active = (id: string) => forwards.find((f) => f.hostId === host.id && f.forwardId === id)
   const failure = (id: string) => forwardFailures.find((f) => f.hostId === host.id && f.forwardId === id)
-  const sunshineTunnel = active('__sunshine')
+  const temps = forwards.filter((f) => f.hostId === host.id && f.temp)
 
   return (
     <div className="panel scroll" style={{ display: visible ? undefined : 'none' }}>
@@ -56,7 +56,7 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
         ))}
       </div>
 
-      {host.forwards.length === 0 && !sunshineTunnel ? (
+      {host.forwards.length === 0 && !temps.length ? (
         <Empty>还没有端口转发规则</Empty>
       ) : (
         <table className="table">
@@ -139,24 +139,32 @@ export function ForwardsPanel({ host, visible }: { host: HostConfig; visible: bo
                 </tr>
               )
             })}
-            {sunshineTunnel && (
-              <tr>
+            {temps.map((a) => (
+              <tr key={a.forwardId}>
                 <td>
-                  <b>Sunshine 管理页</b> <span className="muted small">(临时)</span>
+                  <b>{a.temp!.name}</b> <span className="muted small">(临时)</span>
                 </td>
-                <td className="mono">127.0.0.1:{sunshineTunnel.localPort}</td>
-                <td className="mono">127.0.0.1:{host.sunshine.webPort}</td>
+                <td className="mono">127.0.0.1:{a.localPort}</td>
+                <td className="mono">
+                  {a.temp!.remoteHost}:{a.temp!.remotePort}
+                </td>
                 <td>
-                  <span className="pill ok">运行中</span>
+                  <span className="pill ok">运行中{a.connections ? ` · ${a.connections} 连接` : ''}</span>
+                  {a.error && <div className="small warn-text">{a.error}</div>}
                 </td>
                 <td />
                 <td>
-                  <AsyncButton className="small" onClick={() => api.forward.stop(host.id, '__sunshine')}>
-                    <Icon name="stop" size={14} /> 停止
-                  </AsyncButton>
+                  <div className="actions">
+                    <AsyncButton className="small" onClick={() => api.forward.stop(host.id, a.forwardId)}>
+                      <Icon name="stop" size={14} /> 停止
+                    </AsyncButton>
+                    <AsyncButton className="small" title="在浏览器中打开" onClick={() => api.sys.openExternal(`${a.temp!.scheme}://127.0.0.1:${a.localPort}/`)}>
+                      <Icon name="link" size={14} /> 打开
+                    </AsyncButton>
+                  </div>
                 </td>
               </tr>
-            )}
+            ))}
           </tbody>
         </table>
       )}

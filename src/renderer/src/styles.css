@@ -2055,6 +2055,51 @@ input[type='radio'] {
   color: var(--orange-text);
   backdrop-filter: blur(12px);
 }
+.web-offers {
+  position: absolute;
+  top: 12px;
+  right: 18px;
+  max-width: min(560px, calc(100% - 36px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.term-status + .web-offers {
+  top: 44px;
+}
+.web-offer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 10px 10px 16px;
+  border-radius: var(--r-lg);
+  background: var(--popover);
+  backdrop-filter: blur(24px) saturate(1.8);
+  box-shadow: var(--pop-shadow);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.web-offer-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.web-offer-text b {
+  color: var(--text);
+}
+.web-offer-text .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.web-offer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .term-hint {
   position: absolute;
   right: 18px;

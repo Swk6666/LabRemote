@@ -9,6 +9,7 @@
 - **服务器概览**：CPU / 内存 / 磁盘 / GPU 利用率与显存，**GPU 进程属于哪个用户、哪个容器**
 - **文件管理 (SFTP)**：浏览、上传/下载文件和文件夹（支持拖拽）、新建、重命名、删除、小文本文件直接编辑（保持原来的编码和换行，支持 UTF-8 / UTF-16 / GBK）；目标位置有同名文件时先问要保留两份、覆盖还是跳过；上传下载走**传输队列**，可暂停 / 继续，断网或关掉应用后**断点续传**
 - **端口转发**：Jupyter / TensorBoard / Gradio 等一键映射到本机并在浏览器打开，可设为自动启动
+- **终端里的网页直接在本机打开**：在服务器的终端里运行 Jupyter、TensorBoard、viser（例如 cuRobo 的 demo）这类程序，一出现 `http://localhost:端口`，右上角就提示「在本机打开」，点一下自动经 SSH 映射并打开浏览器，不用先建转发规则；也可以直接点终端里的链接。可以按主机改成直接打开或不提示（主机设置，或 `labremote host edit <主机> --web ask|open|off`）。占用端口的程序不是这个终端里启动的时会提醒，免得在公用机上打开别人的网页。在容器页打开的终端里不提示
 - **快捷命令**：每台主机和通用的常用命令，一键在终端执行或直接获取输出
 - **自动选线路（校外也能连）**：像 ToDesk / UU 远程那样，校园网直连优先，连不上时在所有可用备用线路（公网 IPv6 / EasyTier / Tailscale / ZeroTier / 手动地址）里**自动挑选延迟最低的一条**（带防抖），全不通时再走跳板机。服务器的 IPv6 / EasyTier / Tailscale 地址在连上时自动记下并同步到其他电脑；每条线路都先核对主机指纹，不会连错机器。终端、文件、Moonlight、VS Code、`ssh lab` 都跟着当前线路走
 - **个人口令免微信一键加入 + 真正的一键全自动配置**：在任意一台老电脑的「设置 → 本机」点一次「设置设备组口令」（用 `scrypt` 强派生为设备组密钥，不存明文），以后新电脑装完打开 LabRemote **只需输入这句个人口令**点「用口令一键加入并配置」（或终端执行 `labremote join <口令>`）：自动配好 Clash Verge TUN 常开三层分流与 `fake-ip-filter`、提前下载 EasyTier 与匹配系统的 Sunshine 安装包，再通过**单次管理员密码弹窗**一次性装好 `openssh-server` / `tmux` / Sunshine 与 EasyTier 开机自启服务，经 **EasyTier 内网加密直连同步**（绑定虚拟 IP 的 `47995` 端口，双向 HMAC + AES-256-GCM）自动从任意一台在线老电脑拉回 SSH 密钥与主机列表，完成授权并推回上线，**彻底免微信传邀请码、无需 Mac 开 SSH、无需第三台中转机、无需网盘**
@@ -298,6 +299,7 @@ src/
     device.ts        本机：检测 SSH 服务和 Sunshine、授权密钥、加入我的设备、定时更新本机地址、识别主机系统
     transfers.ts     传输队列：排队、暂停 / 继续、断网重连、断点续传、sha256 校验
     forward.ts       本地端口转发
+    web-pages.ts     终端里出现网页地址时：核对服务器上的端口是谁在用，映射到本机并打开（界面部分是 webWatch.ts、WebPages.tsx）
     moonlight.ts     查找 Moonlight、串流、自动配对（串流前没配对就先配对）、换设置重新连接、断开
     overlay.ts       远程桌面悬浮球窗口（浮在全屏的 Moonlight 上面）和断开后的锁屏询问
     screens.ts       远程桌面切换屏幕：经 SSH 读那台电脑上 Sunshine 的日志和 xrandr（screens-parse.ts 算出每块屏幕按哪个 F 键）

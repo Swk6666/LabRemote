@@ -40,7 +40,8 @@ import type {
   TextEncodingName,
   WriteTextResult,
   TmuxSession,
-  TransferJob
+  TransferJob,
+  WebPage
 } from './types'
 
 export type Unsubscribe = () => void
@@ -295,6 +296,10 @@ export interface Api {
     start(hostId: string, forwardId: string): Promise<ActiveForward>
     stop(hostId: string, forwardId: string): Promise<void>
     open(hostId: string, forwardId: string): Promise<void>
+    /** 服务器上这个端口有没有程序在监听（最多等 20 秒）；session 是终端所在的 tmux 会话 */
+    findPage(hostId: string, port: number, session?: string): Promise<WebPage | null>
+    /** 把服务器上的 http://localhost:端口 映射到本机并用浏览器打开，返回本机的地址 */
+    openPage(hostId: string, url: string, session?: string): Promise<string>
     openSunshineWeb(hostId: string): Promise<void>
     onChanged(cb: (list: ActiveForward[]) => void): Unsubscribe
     /** 没能自动启动的转发和原因 */

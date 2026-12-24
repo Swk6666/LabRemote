@@ -760,7 +760,7 @@ async function main(): Promise<void> {
       const h = r.host
       console.log(`${c.b(String(h.name))}  ${c.dim(`[${r.alias}]`)}  id=${h.id}`)
       console.log(`  地址      : ${h.username}@${h.host}:${h.port}  auth=${h.auth}${h.keyId ? ` key=${h.keyId}` : ''}`)
-      console.log(`  属性      : os=${h.os ?? 'linux'}  tmux=${h.tmux !== false}  docker=${h.dockerCmd}  shared=${!!(h.isSharedHost || h.sharedGroupId)}`)
+      console.log(`  属性      : os=${h.os ?? 'linux'}  tmux=${h.tmux !== false}  web=${h.webPages ?? 'ask'}  docker=${h.dockerCmd}  shared=${!!(h.isSharedHost || h.sharedGroupId)}`)
       console.log(`  线路      :`)
       printRoutes(r.activeRoute, r.routes)
       return
@@ -776,6 +776,7 @@ async function main(): Promise<void> {
         password: flags['password'],
         dockerCmd: flags['docker'],
         tmux: flags['no-tmux'] ? false : parseBoolOpt(flags['tmux']),
+        webPages: flags['web'],
         alias: flags['alias'],
         notes: flags['notes'],
         mac: flags['mac'],
@@ -805,6 +806,7 @@ async function main(): Promise<void> {
         password: flags['password'] === 'none' ? null : flags['password'],
         dockerCmd: flags['docker'],
         tmux: flags['no-tmux'] ? false : parseBoolOpt(flags['tmux']),
+        webPages: flags['web'],
         alias: flags['alias'],
         notes: flags['notes'],
         mac: flags['mac'],

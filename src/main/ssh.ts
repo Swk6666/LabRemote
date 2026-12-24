@@ -320,14 +320,22 @@ export function execScript(hostId: string, script: string, opts: Omit<ExecOption
   return exec(hostId, 'sh -s', { ...opts, stdin: script })
 }
 
-export function forwardOut(hostId: string, remoteHost: string, remotePort: number): Promise<ClientChannel> {
-  return withShared(
+export async function forwardOut(hostId: string, remoteHost: string, remotePort: number): Promise<ClientChannel> {
+  const r = await withShared(
     hostId,
     (c) =>
-      new Promise<ClientChannel>((resolve, reject) =>
-        c.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, s) => (err ? reject(err) : resolve(s)))
+      new Promise<ClientChannel | Error>((resolve, reject) =>
+        c.forwardOut('127.0.0.1', 0, remoteHost, remotePort, (err, s) => {
+          if (!err) resolve(s)
+          // 服务器明确答复「连不上那个端口」（带数字原因）：SSH 连接本身是好的，不能断开重连。
+          // 网页程序退出后，浏览器里的页面会一直重试，每次都会走到这里
+          else if (typeof (err as Error & { reason?: unknown }).reason === 'number') resolve(err)
+          else reject(err)
+        })
       )
   )
+  if (r instanceof Error) throw r
+  return r
 }
 
 /** POSIX shell 单引号转义 */

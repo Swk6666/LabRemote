@@ -71,6 +71,8 @@ export interface HostConfig {
   dockerCmd: string
   /** 终端默认使用 tmux 持久会话（断线不丢失），默认开启 */
   tmux?: boolean
+  /** 终端里出现这台机器自己的网页地址（http://localhost:端口）时：提示在本机打开（不设置就是它）、直接打开、不管 */
+  webPages?: 'open' | 'off'
   /** 连不上或主机指纹不符时，自动在网段里按指纹查找服务器的新 IP，默认开启 */
   autoDiscover?: boolean
   /** 额外的查找范围，例如 "10.20.0.0/22, 10.21.5.10-10.21.5.200"；默认只查上次 IP 所在的 /24 */
@@ -748,6 +750,18 @@ export interface ActiveForward {
   localPort: number
   connections: number
   error?: string
+  /** 临时转发（ID 以 __ 开头，不在主机的转发规则里）：界面显示它需要的信息 */
+  temp?: Pick<PortForward, 'name' | 'remoteHost' | 'remotePort' | 'scheme'>
+}
+
+/** 服务器上正在监听某个端口的程序 */
+export interface WebPage {
+  /** 从服务器上连它用的地址：127.0.0.1 或 ::1 */
+  remoteHost: string
+  /** 这次监听的编号，程序重新启动后会变；macOS / Windows 上没有 */
+  key?: string
+  /** self 这个终端里启动的；other 别的终端或别人启动的；unknown 看不出来 */
+  owner: 'self' | 'other' | 'unknown'
 }
 
 /** 启动时发现配置文件读不出来 */

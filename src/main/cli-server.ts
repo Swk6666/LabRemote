@@ -90,6 +90,13 @@ function resolveKey(target: string): { id: string; name: string; publicKey: stri
   throw new Error(`找不到密钥「${q}」`)
 }
 
+/** --web ask|open|off：终端里出现网页地址时怎么办 */
+function webPagesOf(v: unknown): HostConfig['webPages'] {
+  if (v === 'ask') return undefined
+  if (v === 'open' || v === 'off') return v
+  throw new Error('--web 只能是 ask（提示在本机打开）、open（直接打开）或 off（不提示）')
+}
+
 function resolveForward(h: HostConfig, target: string): PortForward {
   const q = String(target ?? '').trim()
   const list = h.forwards ?? []
@@ -516,6 +523,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       if (typeof params.password === 'string' && params.password) h.password = params.password
       if (typeof params.dockerCmd === 'string' && params.dockerCmd.trim()) h.dockerCmd = params.dockerCmd.trim()
       if (typeof params.tmux === 'boolean') h.tmux = params.tmux
+      if (params.webPages !== undefined) h.webPages = webPagesOf(params.webPages)
       if (typeof params.alias === 'string' && params.alias.trim()) h.alias = params.alias.trim()
       if (typeof params.notes === 'string') h.notes = params.notes
       if (typeof params.mac === 'string' && params.mac.trim()) h.mac = params.mac.trim()
@@ -554,6 +562,7 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       else if (typeof params.password === 'string' && params.password) draft.password = params.password
       if (typeof params.dockerCmd === 'string' && params.dockerCmd.trim()) draft.dockerCmd = params.dockerCmd.trim()
       if (typeof params.tmux === 'boolean') draft.tmux = params.tmux
+      if (params.webPages !== undefined) draft.webPages = webPagesOf(params.webPages)
       if (typeof params.alias === 'string') draft.alias = params.alias.trim() || undefined
       if (typeof params.notes === 'string') draft.notes = params.notes
       if (typeof params.mac === 'string') draft.mac = params.mac.trim() || undefined

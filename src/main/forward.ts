@@ -46,6 +46,7 @@ export async function startForward(hostId: string, fw: PortForward): Promise<Act
 
   const sockets = new Set<net.Socket>()
   const info: ActiveForward = { hostId, forwardId: fw.id, localPort: 0, connections: 0 }
+  if (fw.id.startsWith('__')) info.temp = { name: fw.name, remoteHost: fw.remoteHost, remotePort: fw.remotePort, scheme: fw.scheme }
   const server = net.createServer((sock) => {
     sockets.add(sock)
     info.connections++
@@ -62,6 +63,10 @@ export async function startForward(hostId: string, fw: PortForward): Promise<Act
         if (sock.destroyed) {
           stream.close()
           return
+        }
+        if (info.error) {
+          info.error = undefined
+          changed()
         }
         stream.on('error', () => sock.destroy())
         sock.pipe(stream).pipe(sock)
