@@ -400,9 +400,11 @@ export function registerIpc(): void {
         sshPort?: number
         shareDesktop?: boolean
         installSunshine?: boolean
+        adminPassphrase?: string
       }
     ) => sharedMesh.enableSharedServer(opts)
   )
+  handle('shared:setServerAdmin', (_e, adminPassphrase: string | null) => sharedMesh.setSharedServerAdmin(adminPassphrase))
   handle('shared:disableServer', () => sharedMesh.disableSharedServer())
   handle('shared:keyChanges', () => sharedMesh.pendingKeyChanges())
   handle('shared:answerKeyChange', (_e, hostId: string, fingerprint: string, accept: boolean) => {

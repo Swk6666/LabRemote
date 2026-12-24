@@ -411,8 +411,14 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         defaultUsername: typeof params.defaultUsername === 'string' ? params.defaultUsername : undefined,
         sshPort: typeof params.sshPort === 'number' ? params.sshPort : undefined,
         shareDesktop: params.shareDesktop !== false,
-        installSunshine: params.installSunshine !== false
+        installSunshine: params.installSunshine !== false,
+        adminPassphrase: typeof params.adminPassphrase === 'string' && params.adminPassphrase.trim() ? params.adminPassphrase : undefined
       })
+    }
+
+    case 'shared.serverAdmin': {
+      const pw = typeof params.adminPassphrase === 'string' && params.adminPassphrase.trim() ? params.adminPassphrase : null
+      return sharedMesh.setSharedServerAdmin(pw)
     }
 
     case 'shared.serverDisable': {
@@ -772,6 +778,16 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
         ? await sync.importFrom({ kind: 'file', path: source }, password, false)
         : await sync.importFrom({ kind: 'text', text: source }, password, false)
       return res
+    }
+
+    case 'backup.list':
+      return { backups: store.listBackups() }
+
+    case 'backup.restore': {
+      const file = String(params.file ?? '').trim()
+      if (!file) throw new Error('请提供要恢复的备份文件名')
+      const hosts = Array.isArray(params.hosts) ? params.hosts.map(String) : undefined
+      return store.mergeFromBackup(file, hosts)
     }
 
     // ---- 全局快捷命令 ----

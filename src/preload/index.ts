@@ -154,6 +154,7 @@ const api: Api = {
     scan: call('shared:scan'),
     adoptHost: call('shared:adoptHost'),
     enableServer: call('shared:enableServer'),
+    setServerAdmin: call('shared:setServerAdmin'),
     disableServer: call('shared:disableServer'),
     keyChanges: call('shared:keyChanges'),
     answerKeyChange: call('shared:answerKeyChange'),

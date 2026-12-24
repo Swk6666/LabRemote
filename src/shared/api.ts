@@ -239,7 +239,15 @@ export interface Api {
       sunshineUser?: string
       sunshinePassword?: string
       peers?: string[]
-    }): Promise<{ device: LocalDevice; message: string; pulledFromPeer?: boolean }>
+    }): Promise<{
+      device: LocalDevice
+      message: string
+      pulledFromPeer?: boolean
+      foundExisting?: boolean
+      syncedHosts?: number
+      syncedSharedGroups?: number
+      isAdminDetected?: boolean
+    }>
     /** 读取当前正在进行或最近一次一键配置的进度（防止切换界面丢失进度） */
     setupProgress(): Promise<MeshSetupProgress | null>
     /** 一键傻瓜式配置跨网直连（Clash Verge TUN 共存 + EasyTier 下载/加密组网/自启服务 + Sunshine 自动安装/初始化 + 同步） */
@@ -282,7 +290,10 @@ export interface Api {
       sshPort?: number
       shareDesktop?: boolean
       installSunshine?: boolean
+      adminPassphrase?: string
     }): Promise<{ server: SharedHostServerInfo; device: LocalDevice; message: string }>
+    /** 为运行中的公用服务器绑定或解除管理员零知识锚点（传入 null 解除） */
+    setServerAdmin(adminPassphrase: string | null): Promise<{ device: LocalDevice; message: string }>
     /** 关闭本机的公用共享服务器模式 */
     disableServer(): Promise<{ device: LocalDevice; message: string }>
     /** 主机指纹和记录的不一样、等用户确认的公用机 */

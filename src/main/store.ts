@@ -40,8 +40,20 @@ export interface SharedGroupFull extends SharedGroupInfo {
   groupKey: string
 }
 
-export interface SharedHostServerFull extends Omit<SharedHostServerInfo, 'running' | 'sharedIp'> {
+export interface AdminVaultConfig {
+  /** 管理员不可逆身份摘要（写入只读名片供管理员自动识别，无法反推口令） */
+  adminId: string
+  /** 管理员个人私网 EasyTier 标识（仅用于中转零知识密文，无法解密个人数据） */
+  networkName: string
+  networkSecret: string
+  /** 经 HKDF 域分隔的 HMAC-SHA256 鉴权密钥（与 AES-GCM 加密密钥相互独立） */
+  authKey: string
+}
+
+export interface SharedHostServerFull extends Omit<SharedHostServerInfo, 'running' | 'sharedIp' | 'hasAdminVault'> {
   groupKey: string
+  /** 可选：绑定的管理员零知识同步锚点（绝不含明文口令与解密密钥） */
+  adminVault?: AdminVaultConfig
 }
 
 export interface FullConfig {
@@ -523,6 +535,67 @@ class Store extends EventEmitter {
     for (const f of files.slice(0, Math.max(0, files.length - keep))) await fs.unlink(join(dir, f)).catch(() => {})
   }
 
+  /** 列出本机 backups/ 目录中可读的自动备份摘要（不含任何密码或私钥） */
+  listBackups(): { file: string; mtimeMs: number; hosts: { id: string; name: string; host: string; os?: string }[]; keys: { id: string; name: string }[] }[] {
+    const dir = join(this.dir, 'backups')
+    if (!existsSync(dir)) return []
+    const files = readdirSync(dir)
+      .filter((f) => /^(config|auto)-[a-zA-Z0-9._-]+\.json$/.test(f))
+      .map((f) => ({ f, mtimeMs: statSync(join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    const out: { file: string; mtimeMs: number; hosts: { id: string; name: string; host: string; os?: string }[]; keys: { id: string; name: string }[] }[] = []
+    for (const { f, mtimeMs } of files) {
+      try {
+        const cfg = this.loadConfig(`backups/${f}`)
+        out.push({
+          file: f,
+          mtimeMs,
+          hosts: cfg.hosts.map((h) => ({ id: h.id, name: h.name, host: h.host, os: h.os })),
+          keys: cfg.keys.map((k) => ({ id: k.id, name: k.name }))
+        })
+      } catch {
+        /* 跳过损坏或无法解密的备份 */
+      }
+    }
+    return out
+  }
+
+  /** 从指定本地备份中找回当前列表里缺失的主机及其引用的 SSH 密钥（不覆盖现有主机） */
+  mergeFromBackup(file: string, hostNames?: string[]): { addedHosts: string[]; addedKeys: string[] } {
+    if (!/^(config|auto)-[a-zA-Z0-9._-]+\.json$/.test(file)) throw new Error('无效的备份文件名')
+    const bak = this.loadConfig(`backups/${file}`)
+    const wantSet = hostNames?.length ? new Set(hostNames.map((s) => s.trim().toLowerCase()).filter(Boolean)) : null
+    const existingIds = new Set(this.config.hosts.map((h) => h.id))
+    const existingDevs = new Set(this.config.hosts.map((h) => h.deviceId).filter(Boolean))
+    const existingNames = new Set(this.config.hosts.map((h) => h.name.toLowerCase()))
+    const existingKeyIds = new Set(this.config.keys.map((k) => k.id))
+
+    const addedHosts: string[] = []
+    const addedKeys: string[] = []
+    for (const h of bak.hosts) {
+      if (wantSet && !wantSet.has(h.name.toLowerCase()) && !wantSet.has(h.id.toLowerCase())) continue
+      if (existingIds.has(h.id) || (h.deviceId && existingDevs.has(h.deviceId)) || existingNames.has(h.name.toLowerCase())) continue
+      this.config.hosts.push(structuredClone(h))
+      if (h.deviceId && this.config.removedDevices?.includes(h.deviceId)) {
+        this.config.removedDevices = this.config.removedDevices.filter((d) => d !== h.deviceId)
+      }
+      existingIds.add(h.id)
+      if (h.deviceId) existingDevs.add(h.deviceId)
+      existingNames.add(h.name.toLowerCase())
+      addedHosts.push(h.name)
+      if (h.keyId && !existingKeyIds.has(h.keyId)) {
+        const k = bak.keys.find((x) => x.id === h.keyId)
+        if (k) {
+          this.config.keys.push(structuredClone(k))
+          existingKeyIds.add(k.id)
+          addedKeys.push(k.name)
+        }
+      }
+    }
+    if (addedHosts.length || addedKeys.length) this.commit()
+    return { addedHosts, addedKeys }
+  }
+
   // ---------- 本机设置 ----------
   getSettings(): LocalSettings {
     const {
@@ -537,7 +610,7 @@ class Store extends EventEmitter {
     } = this.settings
     const srv = this.getSharedHostServer()
     const sharedHostServer: SharedHostServerInfo | undefined = srv
-      ? (({ groupKey: _gk, ...info }) => info)(srv)
+      ? (({ groupKey: _gk, adminVault, ...info }) => ({ ...info, hasAdminVault: !!adminVault }))(srv)
       : undefined
     return { ...rest, hasSyncPassword: !!(syncPasswordEnc || syncPasswordPlain), sharedHostServer }
   }
@@ -629,6 +702,19 @@ class Store extends EventEmitter {
     try {
       const parsed = JSON.parse(raw) as Partial<SharedHostServerFull>
       if (parsed.groupId && parsed.groupKey && parsed.subnet && parsed.portOffset) {
+        const av = parsed.adminVault
+        const validVault =
+          av &&
+          typeof av.adminId === 'string' &&
+          typeof av.networkName === 'string' &&
+          typeof av.networkSecret === 'string' &&
+          typeof av.authKey === 'string' &&
+          av.adminId &&
+          av.networkName &&
+          av.networkSecret &&
+          av.authKey
+            ? av
+            : undefined
         return {
           groupId: parsed.groupId,
           groupName: parsed.groupName || '实验室公用机',
@@ -638,7 +724,8 @@ class Store extends EventEmitter {
           displayName: parsed.displayName || 'Shared Host',
           defaultUsername: parsed.defaultUsername,
           sshPort: parsed.sshPort || 22,
-          shareDesktop: parsed.shareDesktop !== false
+          shareDesktop: parsed.shareDesktop !== false,
+          adminVault: validVault
         }
       }
     } catch {

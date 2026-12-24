@@ -37,6 +37,8 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
   const [srvDisplayName, setSrvDisplayName] = useState(srv?.displayName ?? device.hostname)
   const [srvDefaultUser, setSrvDefaultUser] = useState(srv?.defaultUsername ?? device.username)
   const [srvShareDesktop, setSrvShareDesktop] = useState(srv ? srv.shareDesktop : true)
+  const [srvAdminPass, setSrvAdminPass] = useState('')
+  const [showSrvAdminPass, setShowSrvAdminPass] = useState(false)
 
   const scan = useCallback(async (gid?: string) => {
     setScanning(true)
@@ -91,6 +93,7 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
             公用服务器{srv.sharedIp ? ` · ${srv.sharedIp}` : ' · 启动中'}
           </span>
         )}
+        {srv?.hasAdminVault && <span className="pill info">管理员锚点已绑定</span>}
       </div>
       <p className="muted small">
         每人用自己的口令维持<b>个人私有分组</b>（互不可见、不共享密钥）；实验室公用机（如 <code>bit</code>）放在独立的<b>共享分组</b>里单向广播地址，谁也不串号、不泄露私钥。
@@ -339,6 +342,24 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
                 <input type="checkbox" checked={srvShareDesktop} onChange={(e) => setSrvShareDesktop(e.target.checked)} /> 允许成员通过 Sunshine / Moonlight 远程桌面，并实时广播桌面占用状态防止误顶下线
               </label>
             </Field>
+            <Field
+              label="管理员个人口令（可选，推荐）"
+              wide
+              hint="仅保存不可逆身份校验与零知识密文中转锚点（绝不存明文口令与解密密钥）。绑定后你在任意新电脑输入你的个人口令即可自动拉回全部设备并识别管理员身份"
+            >
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  className="input flex1"
+                  type={showSrvAdminPass ? 'text' : 'password'}
+                  value={srvAdminPass}
+                  onChange={(e) => setSrvAdminPass(e.target.value)}
+                  placeholder={srv?.hasAdminVault ? '已绑定（留空保持不变，填新口令可更新）' : '输入管理员的个人口令（至少 10 位）'}
+                />
+                <button type="button" className="btn small ghost" onClick={() => setShowSrvAdminPass((v) => !v)}>
+                  {showSrvAdminPass ? '隐藏' : '显示'}
+                </button>
+              </div>
+            </Field>
           </div>
           <div className="row" style={{ flexWrap: 'wrap' }}>
             <AsyncButton
@@ -351,9 +372,11 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
                     passphrase: srvPass,
                     displayName: srvDisplayName.trim() || undefined,
                     defaultUsername: srvDefaultUser.trim() || undefined,
-                    shareDesktop: srvShareDesktop
+                    shareDesktop: srvShareDesktop,
+                    adminPassphrase: srvAdminPass.trim() || undefined
                   })
                   setSrvPass('')
+                  setSrvAdminPass('')
                   toast(res.message, 'ok')
                   await onReload()
                 } catch (e) {
@@ -364,6 +387,31 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
             >
               <Icon name="server" /> {srv ? '更新公用服务器配置' : '一键启用公用服务器模式'}
             </AsyncButton>
+            {srv && srvAdminPass.trim().length >= 10 && (
+              <AsyncButton
+                onClick={async () => {
+                  const res = await api.shared.setServerAdmin(srvAdminPass.trim())
+                  setSrvAdminPass('')
+                  toast(res.message, 'ok')
+                  await onReload()
+                }}
+              >
+                <Icon name="key" /> 仅更新管理员口令绑定
+              </AsyncButton>
+            )}
+            {srv?.hasAdminVault && (
+              <AsyncButton
+                className="ghost"
+                onClick={async () => {
+                  if (!(await confirm('解除这台公用服务器上的管理员零知识锚点绑定？', { okText: '解除' }))) return
+                  const res = await api.shared.setServerAdmin(null)
+                  toast(res.message, 'ok')
+                  await onReload()
+                }}
+              >
+                解除管理员绑定
+              </AsyncButton>
+            )}
             {srv && (
               <AsyncButton
                 className="danger ghost"

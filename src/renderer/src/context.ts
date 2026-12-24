@@ -39,7 +39,7 @@ export interface AppState {
   ensureRealName: (hostId: string) => Promise<boolean>
   /** 会话在「终端会话」页被改名后，同步已打开的标签（否则重连会找不到会话） */
   sessionRenamed: (hostId: string, from: string, to: string) => void
-  editHost: (host: HostConfig | null) => void
+  editHost: (host: HostConfig | null, initialTab?: 'basic' | 'auth' | 'desktop' | 'advanced') => void
   openSettings: (tab?: string) => void
   refreshProbes: (force?: boolean) => void
 }

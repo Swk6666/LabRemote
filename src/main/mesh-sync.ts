@@ -7,6 +7,8 @@
 // 3. 载荷为与 ~/.labremote/sync.lrs 完全一致的 AES-256-GCM 密文（updatedAt 作为 AAD）。
 import http from 'node:http'
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
+import { promises as fs } from 'node:fs'
+import { join } from 'node:path'
 import { store } from './store'
 import { getEasyTierStatus, getPersonalEasyTierPeers } from './network-helper'
 import { openMailbox, parseMailbox, sealMailbox } from './peersync'
@@ -21,13 +23,13 @@ function authKey(groupKey: string): Buffer {
   return Buffer.from(hkdfSync('sha256', Buffer.from(groupKey, 'base64'), Buffer.from('labremote-mesh-sync'), Buffer.from('v1'), 32))
 }
 
-export function signMeshBody(groupKey: string, body: string, now = Date.now()): string {
+export function signMeshBodyWithKey(key: Buffer, body: string, now = Date.now()): string {
   const ts = String(now)
-  const mac = createHmac('sha256', authKey(groupKey)).update(`${ts}:${body}`).digest('hex')
+  const mac = createHmac('sha256', key).update(`${ts}:${body}`).digest('hex')
   return `${ts}.${mac}`
 }
 
-export function verifyMeshBody(groupKey: string, header: string | undefined, body: string, now = Date.now()): boolean {
+export function verifyMeshBodyWithKey(key: Buffer, header: string | undefined, body: string, now = Date.now()): boolean {
   if (!header) return false
   const dot = header.indexOf('.')
   if (dot <= 0) return false
@@ -35,7 +37,7 @@ export function verifyMeshBody(groupKey: string, header: string | undefined, bod
   const macHex = header.slice(dot + 1)
   const ts = Number(tsStr)
   if (!Number.isFinite(ts) || Math.abs(now - ts) > AUTH_WINDOW_MS) return false
-  const expected = createHmac('sha256', authKey(groupKey)).update(`${tsStr}:${body}`).digest()
+  const expected = createHmac('sha256', key).update(`${tsStr}:${body}`).digest()
   let actual: Buffer
   try {
     actual = Buffer.from(macHex, 'hex')
@@ -43,6 +45,32 @@ export function verifyMeshBody(groupKey: string, header: string | undefined, bod
     return false
   }
   return actual.length === expected.length && timingSafeEqual(actual, expected)
+}
+
+export function signMeshBody(groupKey: string, body: string, now = Date.now()): string {
+  return signMeshBodyWithKey(authKey(groupKey), body, now)
+}
+
+export function verifyMeshBody(groupKey: string, header: string | undefined, body: string, now = Date.now()): boolean {
+  return verifyMeshBodyWithKey(authKey(groupKey), header, body, now)
+}
+
+function defaultVaultPath(): string {
+  return join(store.dataDir || process.cwd(), 'admin-vault.lrs')
+}
+
+async function readVaultText(vaultPath: string): Promise<string | null> {
+  try {
+    return await fs.readFile(vaultPath, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+async function writeVaultText(vaultPath: string, content: string): Promise<void> {
+  const tmp = `${vaultPath}.tmp`
+  await fs.writeFile(tmp, content, { mode: 0o600 })
+  await fs.rename(tmp, vaultPath)
 }
 
 export interface MeshSyncHandlers {
@@ -75,17 +103,19 @@ function readReqBody(req: http.IncomingMessage): Promise<string> {
   })
 }
 
-export function createMeshSyncHttpServer(onPulled?: MeshSyncHandlers['onPulled']): http.Server {
+export function createMeshSyncHttpServer(onPulled?: MeshSyncHandlers['onPulled'], vaultFilePath?: string): http.Server {
   return http.createServer(async (req, res) => {
     const groupKey = store.getFull().groupKey
-    if (!groupKey) {
+    const vaultAuth = !groupKey ? store.getSharedHostServer()?.adminVault?.authKey : undefined
+    const activeKey = groupKey ? authKey(groupKey) : vaultAuth ? Buffer.from(vaultAuth, 'base64') : null
+    if (!activeKey) {
       res.writeHead(403)
       res.end()
       return
     }
     if (req.method === 'GET' && req.url === '/sunshine-status') {
       const authHeader = typeof req.headers['x-labremote-auth'] === 'string' ? req.headers['x-labremote-auth'] : undefined
-      if (!verifyMeshBody(groupKey, authHeader, 'GET:/sunshine-status')) {
+      if (!verifyMeshBodyWithKey(activeKey, authHeader, 'GET:/sunshine-status')) {
         res.writeHead(403)
         res.end()
         return
@@ -98,7 +128,7 @@ export function createMeshSyncHttpServer(onPulled?: MeshSyncHandlers['onPulled']
       })
       res.writeHead(200, {
         'Content-Type': 'application/json',
-        'X-LabRemote-Auth': signMeshBody(groupKey, reply)
+        'X-LabRemote-Auth': signMeshBodyWithKey(activeKey, reply)
       })
       res.end(reply)
       return
@@ -117,9 +147,37 @@ export function createMeshSyncHttpServer(onPulled?: MeshSyncHandlers['onPulled']
       return
     }
     const authHeader = typeof req.headers['x-labremote-auth'] === 'string' ? req.headers['x-labremote-auth'] : undefined
-    if (!verifyMeshBody(groupKey, authHeader, raw)) {
+    if (!verifyMeshBodyWithKey(activeKey, authHeader, raw)) {
       res.writeHead(403)
       res.end()
+      return
+    }
+
+    // 零知识密文锚点模式（公用服务器仅中转管理员客户端加密后的密文，本身无法解密任何主机、密钥或密码）
+    if (!groupKey) {
+      const vPath = vaultFilePath ?? defaultVaultPath()
+      const prevRaw = await readVaultText(vPath)
+      const prevBox = parseMailbox(prevRaw)
+      const inBox = parseMailbox(raw)
+      let applied = false
+      if (inBox && inBox.updatedAt > 0 && (!prevBox || inBox.updatedAt >= prevBox.updatedAt)) {
+        try {
+          await writeVaultText(vPath, raw)
+          applied = true
+        } catch {
+          res.writeHead(500)
+          res.end()
+          return
+        }
+      }
+      const reply = prevRaw ?? (applied ? raw : '{}')
+      res.writeHead(200, {
+        'Content-Type': 'application/json',
+        'X-LabRemote-Auth': signMeshBodyWithKey(activeKey, reply),
+        'X-LabRemote-Applied': applied ? '1' : '0',
+        'X-LabRemote-Vault': '1'
+      })
+      res.end(reply)
       return
     }
 
@@ -166,10 +224,10 @@ export function stopMeshSyncServer(): void {
   }
 }
 
-/** 确保在当前 EasyTier 虚拟网卡 IP 上监听同步端口（仅绑定虚拟网卡 IP，不对外暴露） */
+/** 确保在当前 EasyTier 虚拟网卡 IP 上监听同步端口（仅绑定虚拟网卡 IP，不对外暴露；支持个人设备组与公用服务器零知识密文锚点） */
 export async function ensureMeshSyncServer(): Promise<string | null> {
-  const groupKey = store.getFull().groupKey
-  if (!groupKey) {
+  const hasKey = !!store.getFull().groupKey || !!store.getSharedHostServer()?.adminVault?.authKey
+  if (!hasKey) {
     stopMeshSyncServer()
     return null
   }
@@ -202,15 +260,15 @@ export async function ensureMeshSyncServer(): Promise<string | null> {
 
 export type MeshPeerResult = 'pulled' | 'pushed' | 'same' | 'foreign' | 'unreachable'
 
-/** 向指定 EasyTier 节点发起一次双向加密信箱同步 */
-export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<MeshPeerResult> {
+/** 向指定 EasyTier 节点发起一次双向加密信箱同步（自动兼容零知识密文锚点：拉回合并后再推回合并结果） */
+export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT, allowVaultPush = true): Promise<MeshPeerResult> {
   const local = store.getFull()
   if (!local.groupKey) return 'unreachable'
   const groupKey = local.groupKey
   const body = sealMailbox(local)
   const auth = signMeshBody(groupKey, body)
 
-  const resp = await new Promise<{ status: number; auth?: string; applied: boolean; body: string } | null>((resolve) => {
+  const resp = await new Promise<{ status: number; auth?: string; applied: boolean; vault: boolean; body: string } | null>((resolve) => {
     const req = http.request(
       {
         host: ip,
@@ -235,6 +293,7 @@ export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<M
             status: res.statusCode ?? 0,
             auth: typeof res.headers['x-labremote-auth'] === 'string' ? res.headers['x-labremote-auth'] : undefined,
             applied: res.headers['x-labremote-applied'] === '1',
+            vault: res.headers['x-labremote-vault'] === '1',
             body: Buffer.concat(chunks).toString('utf8')
           })
         })
@@ -258,10 +317,42 @@ export async function syncMeshPeer(ip: string, port = MESH_SYNC_PORT): Promise<M
   try {
     const remoteCfg = openMailbox(box, groupKey)
     const r = store.applyRemote(remoteCfg)
+    if (resp.vault && allowVaultPush && r.push && store.getFull().updatedAt > 0) {
+      const merged = store.getFull()
+      const nextTs = Math.max(merged.updatedAt, box.updatedAt + 1)
+      const pushBody = sealMailbox({ ...merged, updatedAt: nextTs })
+      const pushAuth = signMeshBody(groupKey, pushBody)
+      await new Promise<void>((resolve) => {
+        const req = http.request(
+          {
+            host: ip,
+            port,
+            path: '/mailbox',
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': Buffer.byteLength(pushBody),
+              'X-LabRemote-Auth': pushAuth
+            }
+          },
+          (res2) => {
+            res2.resume()
+            res2.on('end', () => resolve())
+          }
+        )
+        req.setTimeout(REQUEST_TIMEOUT_MS, () => {
+          req.destroy()
+          resolve()
+        })
+        req.on('error', () => resolve())
+        req.end(pushBody)
+      })
+    }
     if (r.changed || r.conflicts) {
       handlers.onPulled?.(box.device, r.conflicts)
       return 'pulled'
     }
+    if (resp.vault && r.push) return 'pushed'
   } catch {
     return 'foreign'
   }

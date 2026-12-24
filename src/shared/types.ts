@@ -135,6 +135,8 @@ export interface SharedHostServerInfo {
   defaultUsername?: string
   sshPort: number
   shareDesktop: boolean
+  /** 是否已绑定管理员个人口令（仅存不可逆校验与零知识密文中转锚点，绝不保存明文口令与解密密钥） */
+  hasAdminVault?: boolean
   running?: boolean
   sharedIp?: string
 }
@@ -157,6 +159,8 @@ export interface SharedHostCard {
   sunshineInstalled: boolean
   sunshineRunning: boolean
   sunshineBusy: boolean
+  /** 若公用服务器绑定了管理员口令，这里放其不可逆身份摘要（供管理员客户端自动识别并开启 isAdmin，无法反推口令） */
+  adminId?: string
   updatedAt: number
   /** 本机列表里是否已经接入了这台公用机 */
   alreadyAdopted?: boolean

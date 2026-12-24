@@ -6,14 +6,14 @@
 //   4. 弹出一次原生管理员授权框，注册并启动开机自启后台服务（macOS LaunchDaemon / Linux systemd / Windows 计划任务）
 //   5. 等待虚拟网卡上线后刷新本机地址并同步给其他设备
 import { execFile } from 'node:child_process'
-import { createHash, scryptSync } from 'node:crypto'
+import { createHash, hkdfSync, scryptSync } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, promises as fs, readFileSync } from 'node:fs'
 import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { net } from 'electron'
 import type { LocalEasyTierStatus, MeshSetupProgress } from '../shared/types'
-import { store, type SharedGroupFull } from './store'
+import { store, type AdminVaultConfig, type SharedGroupFull } from './store'
 import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunStatus } from './network-helper'
 import {
   canAutoInstallSunshine,
@@ -107,6 +107,30 @@ export function deriveEasyTierCredentials(groupKey: string): { networkName: stri
     .digest('base64url')
     .slice(0, 28)
   return { networkName, networkSecret }
+}
+
+/** 从个人设备组密钥派生不可逆的管理员身份摘要（可安全放进只读名片用于自动识别管理员，无法反推口令或密钥） */
+export function deriveAdminId(groupKey: string): string {
+  const derived = Buffer.from(hkdfSync('sha256', Buffer.from(groupKey, 'base64'), Buffer.from('labremote-shared-admin-id'), Buffer.from('v1'), 32))
+  return createHash('sha256').update(derived).digest('hex').slice(0, 32)
+}
+
+/**
+ * 从管理员个人口令派生「零知识加密锚点」凭据（供公用服务器保存）：
+ * - 不保存明文口令、不保存 groupKey、也不保存 AES-GCM 解密密钥（labremote-mailbox）；
+ * - 仅保存单向派生的 adminId、EasyTier 个人私网连接凭据与独立的 HMAC 鉴权密钥（labremote-mesh-sync），
+ *   因此即使公用服务器账号被他人共享，也绝对无法解密管理员的个人配置或 SSH 私钥。
+ */
+export function deriveAdminVaultCredentials(adminPassphrase: string): AdminVaultConfig {
+  const adminGroupKey = deriveGroupKeyFromPassphrase(adminPassphrase)
+  const { networkName, networkSecret } = deriveEasyTierCredentials(adminGroupKey)
+  const authKey = Buffer.from(hkdfSync('sha256', Buffer.from(adminGroupKey, 'base64'), Buffer.from('labremote-mesh-sync'), Buffer.from('v1'), 32)).toString('base64')
+  return {
+    adminId: deriveAdminId(adminGroupKey),
+    networkName,
+    networkSecret,
+    authKey
+  }
 }
 
 export const PERSONAL_INSTANCE_NAME = 'personal'
@@ -494,11 +518,18 @@ export async function syncEasyTierNetworks(opts: {
   const wantFiles = new Set<string>()
   let changed = false
 
-  // 1. 个人设备组网络（10.126.126.0/24，端口 11010）
+  const srv = store.getSharedHostServer()
+  // 1. 个人设备组网络（10.126.126.0/24，端口 11010）；若本机仅作公用服务器且绑定了管理员零知识锚点，则以只中转密文模式接入管理员私网
   let personalIp: string | undefined
   const personalKey = opts.includePersonal === false ? undefined : store.getFull().groupKey
-  if (personalKey) {
-    const { networkName, networkSecret } = deriveEasyTierCredentials(personalKey)
+  const vaultCreds = !personalKey && srv?.adminVault ? srv.adminVault : undefined
+  const personalNet = personalKey
+    ? deriveEasyTierCredentials(personalKey)
+    : vaultCreds
+      ? { networkName: vaultCreds.networkName, networkSecret: vaultCreds.networkSecret }
+      : null
+  if (personalNet) {
+    const { networkName, networkSecret } = personalNet
     const usedIps: string[] = []
     for (const h of store.getFull().hosts) {
       if (h.deviceId === devId || h.sharedGroupId || h.isSharedHost) continue
@@ -537,7 +568,6 @@ export async function syncEasyTierNetworks(opts: {
   for (const g of store.getSharedGroups()) {
     sharedMap.set(g.id, { id: g.id, groupKey: g.groupKey, subnet: g.subnet, portOffset: g.portOffset })
   }
-  const srv = store.getSharedHostServer()
   if (srv) {
     sharedMap.set(srv.groupId, { id: srv.groupId, groupKey: srv.groupKey, subnet: srv.subnet, portOffset: srv.portOffset })
   }
@@ -601,7 +631,10 @@ export async function syncEasyTierNetworks(opts: {
     const expected = deriveSharedEasyTierCredentials(sg.groupKey).networkName
     return !m.networkName || m.networkName === expected
   })
-  const personalOk = !personalKey || (!!curStatus?.ip && isLocalEasyTierGroupMatched(curStatus.networkName))
+  const personalOk =
+    !personalNet ||
+    (!!curStatus?.ip &&
+      (personalKey ? isLocalEasyTierGroupMatched(curStatus.networkName) : !curStatus.networkName || curStatus.networkName === personalNet.networkName))
   const alreadyOk = !changed && !!curStatus?.running && personalOk && allSharedRunning && wantFiles.size > 0
 
   return {

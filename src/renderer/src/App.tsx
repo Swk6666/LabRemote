@@ -35,7 +35,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   const [selectedHostId, setSelectedHostId] = useState<string | null>(initial.config.hosts[0]?.id ?? null)
   const [tabs, setTabs] = useState<TermTab[]>([])
   const [active, setActive] = useState<string>('host')
-  const [editor, setEditor] = useState<{ host: HostConfig | null } | null>(null)
+  const [editor, setEditor] = useState<{ host: HostConfig | null; initialTab?: 'basic' | 'auth' | 'desktop' | 'advanced' } | null>(null)
   const [settingsTab, setSettingsTab] = useState<string | null>(null)
   const [transferMap, setTransferMap] = useState<Record<string, TransferJob>>({})
   const [showTransfers, setShowTransfers] = useState(false)
@@ -347,7 +347,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     openTerminal: (o) => void openTerminal(o).catch((e) => toast(errMsg(e), 'error')),
     ensureRealName,
     sessionRenamed,
-    editHost: (host) => setEditor({ host }),
+    editHost: (host, initialTab) => setEditor({ host, initialTab }),
     openSettings: (tab) => setSettingsTab(tab ?? 'sync'),
     refreshProbes
   }
@@ -409,7 +409,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
           </div>
         </main>
       </div>
-      {editor && <HostEditor host={editor.host} onClose={() => setEditor(null)} />}
+      {editor && <HostEditor host={editor.host} initialTab={editor.initialTab} onClose={() => setEditor(null)} />}
       {settingsTab && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
       {showTransfers && <TransfersModal onClose={() => setShowTransfers(false)} />}
       {showConflicts && <SyncConflictsModal onClose={() => setShowConflicts(false)} />}

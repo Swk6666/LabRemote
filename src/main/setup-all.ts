@@ -12,6 +12,7 @@ import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunSta
 import {
   authorizeKey,
   canAutoInstallSunshine,
+  deviceId,
   dirNeedsOwnershipFix,
   downloadSunshinePackage,
   enableSsh,
@@ -34,6 +35,7 @@ import {
   windowsSunshineCredsSnippet
 } from './device'
 import {
+  applyEasyTierNetworks,
   deriveEasyTierCredentials,
   deriveGroupKeyFromPassphrase,
   easyTierConfigPath,
@@ -42,11 +44,13 @@ import {
   isLocalEasyTierGroupMatched,
   personalConfigPath,
   prepareEasyTier,
+  syncEasyTierNetworks,
   windowsEasyTierServiceSnippet,
   writeLinuxEasyTierUnit
 } from './mesh-setup'
 import { ensureMeshSyncServer, syncMeshPeers } from './mesh-sync'
 import { syncAll as peerSyncAll } from './peersync'
+import { scanSharedGroups } from './shared-mesh'
 
 export interface OneClickSetupOptions {
   /** 'host'：被控电脑（跨网直连 + 开启 SSH + 安装/初始化 Sunshine + 加入我的设备）；'client'：仅控制端（Clash TUN + EasyTier 跨网直连） */
@@ -73,8 +77,13 @@ export interface OneClickSetupResult {
   status: LocalEasyTierStatus
   clashFixed: boolean
   macNeedsManualSsh?: boolean
-  /** 用口令加入时，是否已从在线的老电脑成功拉取到设备组配置 */
+  /** 用口令加入时，是否已从在线的老电脑或管理员锚点成功拉取到设备组配置 */
   pulledFromPeer?: boolean
+  /** 该口令下是否已有历史电脑或已接入的共享机（false 表示全新口令，界面可直接引导接入实验室公用机） */
+  foundExisting?: boolean
+  syncedHosts?: number
+  syncedSharedGroups?: number
+  isAdminDetected?: boolean
   message: string
 }
 
@@ -390,18 +399,35 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
     status.groupMatched = isLocalEasyTierGroupMatched(status.networkName)
     await ensureMeshSyncServer().catch(() => null)
 
-    // 4.5 口令加入模式：优先从在线老电脑拉取设备组配置（拿到原有 SSH 密钥和主机列表），再执行授权与共享
+    // 4.5 口令加入模式：优先从在线老电脑或 24h 管理员密文锚点自动拉取配置（拿到原有 SSH 密钥、主机列表和已加共享组）
     let pulledFromPeer = false
     if (opts.joinFromPeerFirst) {
-      emitSetupProgress({ phase: 'sync', message: '已接入跨网网络，正在从在线的老电脑自动拉取密钥与设备列表…' })
-      for (let i = 0; i < 16; i++) {
+      emitSetupProgress({ phase: 'sync', message: '已接入跨网网络，正在检查该口令下已配置过的电脑…' })
+      for (let i = 0; i < 10; i++) {
         const mr = await syncMeshPeers().catch(() => ({ reached: 0, pulled: 0, pushed: 0, foreign: 0, foreignPeers: [] as string[] }))
-        if (mr.pulled > 0 || store.getFull().keys.length > 0) {
+        if (mr.pulled > 0 || store.getFull().keys.length > 0 || store.getSharedGroups().length > 0) {
           pulledFromPeer = true
           break
         }
-        await new Promise((r) => setTimeout(r, 1500))
+        // 连续等待约 7.5 秒仍无任何同网对端时提前结束（新同学首次自设口令不用久等）
+        if (i >= 5 && mr.reached === 0) {
+          const curEt = await getEasyTierStatus(true).catch(() => null)
+          if (!curEt?.peers?.some((p) => p.ipv4 && p.ipv4 !== curEt.ip)) break
+        }
+        await new Promise((r) => setTimeout(r, 1200))
       }
+    }
+
+    // 4.6 若拉回的配置里包含已加入的共享组（例如实验室公用机 BIT），自动拉起对应共享组 EasyTier 网络并刷新名片
+    let syncedSharedReady = false
+    if (store.getSharedGroups().length > 0) {
+      const syncedNet = await syncEasyTierNetworks({ includePersonal: true, forceReconfigure: false }).catch(() => null)
+      if (syncedNet?.needServiceStart) {
+        emitSetupProgress({ phase: 'service', message: '检测到已加入的共享组，正在自动接入共享网络…' })
+        status = await applyEasyTierNetworks({ includePersonal: true, forceReconfigure: false }).catch(() => status)
+      }
+      await scanSharedGroups().catch(() => [])
+      syncedSharedReady = true
     }
 
     // 5. 配置 Sunshine 账号并启用自启（Linux / macOS 均无需 root）
@@ -492,15 +518,30 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
     const syncMsg = await peerSyncAll().catch(() => '')
 
     const device = await deviceInfo()
+    const selfId = deviceId()
+    const visibleHostCount = store
+      .getFull()
+      .hosts.filter((h) => !h.deviceId || h.deviceId !== selfId || !!h.isSharedHost || !!h.sharedGroupId).length
+    const sharedGroupCount = store.getSharedGroups().length
+    const foundExisting = pulledFromPeer || visibleHostCount > 0 || sharedGroupCount > 0
+    const isAdminDetected = store.getFull().hosts.some((h) => !!h.isAdmin)
+
     const parts: string[] = []
     if (clashFixed) parts.push('已配置 Clash TUN 共存')
     if (status.running && status.ip) parts.push(`跨网直连已就绪（${status.ip}）`)
-    if (pulledFromPeer) parts.push('已从在线设备拉取密钥与主机列表')
+    if (pulledFromPeer) {
+      const extra = sharedGroupCount ? `及 ${sharedGroupCount} 个共享组` : ''
+      parts.push(`已自动同步 ${visibleHostCount} 台设备${extra}${isAdminDetected ? '（已识别管理员权限）' : ''}`)
+    } else if (syncedSharedReady && sharedGroupCount) {
+      parts.push(`已自动接入 ${sharedGroupCount} 个共享组`)
+    }
     if (sunshineInstalledNow) parts.push('已自动安装并初始化 Sunshine')
     else if (sunshineConfigured) parts.push('已自动初始化 Sunshine')
     if (sharedNow) parts.push('已开启 SSH 被控并加入我的设备')
-    if (waitingPeerForShare) {
-      parts.push('暂未找到在线老电脑：请确认口令一致且至少一台老电脑开着 LabRemote，连上后将自动拉取密钥并完成本机授权')
+    if (opts.joinFromPeerFirst && !foundExisting) {
+      parts.push('该口令下暂未发现已配置的在线电脑，已为你建好个人分组；现在可输入实验室公用口令连接公用服务器')
+    } else if (waitingPeerForShare) {
+      parts.push('暂未找到在线老电脑，连上后将自动拉取密钥并完成本机授权')
     } else if (macNeedsManualSsh) {
       parts.push('请在刚打开的系统设置里开启「远程登录」后再点一次完成被控')
     } else if (syncMsg && /同步|发到|最新/.test(syncMsg)) {
@@ -509,7 +550,18 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
 
     const message = (parts.join('，') || '本机配置完成') + sunshineNote
     emitSetupProgress({ phase: 'done', message })
-    return { device, status, clashFixed, macNeedsManualSsh, pulledFromPeer, message }
+    return {
+      device,
+      status,
+      clashFixed,
+      macNeedsManualSsh,
+      pulledFromPeer,
+      foundExisting,
+      syncedHosts: visibleHostCount,
+      syncedSharedGroups: sharedGroupCount,
+      isAdminDetected,
+      message
+    }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     emitSetupProgress({ phase: 'error', message: msg })

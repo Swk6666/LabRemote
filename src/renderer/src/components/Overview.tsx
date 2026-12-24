@@ -11,7 +11,7 @@ import { usePolling } from '../usePolling'
 import { hostPort, hostStatus, ROUTE_COLOR, ROUTE_ICON, hostFeatures } from '../hostStatus'
 
 export function Overview({ host, visible }: { host: HostConfig; visible: boolean }) {
-  const { probes, openTerminal } = useApp()
+  const { probes, openTerminal, editHost } = useApp()
   const [stats, setStats] = useState<SystemStats | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -61,11 +61,26 @@ export function Overview({ host, visible }: { host: HostConfig; visible: boolean
             <Icon name="info" /> 无法读取服务器状态
           </div>
           <div className="muted pre">{error}</div>
-          <div className="row">
+          {/认证失败|密钥|密码|Permission denied|auth/i.test(error) && (
+            <div className="muted small">
+              通常是当前 SSH 公钥还没写入服务器的 <code>~/.ssh/authorized_keys</code>，或用户名 / 密码有误。点下方按钮可以直接部署公钥或修改登录方式。
+            </div>
+          )}
+          <div className="row" style={{ flexWrap: 'wrap' }}>
+            {/认证失败|密钥|密码|Permission denied|auth/i.test(error) && (
+              <button className="btn primary" onClick={() => editHost(host, 'auth')}>
+                <Icon name="key" size={14} /> 修改登录方式 / 部署公钥
+              </button>
+            )}
             <AsyncButton onClick={load}>重试</AsyncButton>
             <button className="btn" onClick={() => openTerminal({ hostId: host.id })}>
               打开终端看看
             </button>
+            {!/认证失败|密钥|密码|Permission denied|auth/i.test(error) && (
+              <button className="btn ghost" onClick={() => editHost(host, 'basic')}>
+                编辑主机
+              </button>
+            )}
           </div>
         </div>
       )}

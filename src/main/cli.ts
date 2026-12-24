@@ -1118,7 +1118,7 @@ async function main(): Promise<void> {
       const act = positional[2]
       if (act === 'on') {
         const pw = positional[3]
-        if (!pw) throw new Error('用法：labremote shared server on <共享口令> [--group 组名] [--name 显示名] [--user 默认用户] [--no-desktop]')
+        if (!pw) throw new Error('用法：labremote shared server on <共享口令> [--group 组名] [--name 显示名] [--user 默认用户] [--admin-passphrase 管理员口令] [--no-desktop]')
         if (!asJson) console.error(c.dim('正在一键配置本机为公用共享服务器...'))
         const r = await rpc<{ message: string; server: unknown }>(
           ctl,
@@ -1128,10 +1128,26 @@ async function main(): Promise<void> {
             groupName: typeof flags['group'] === 'string' ? flags['group'] : undefined,
             displayName: typeof flags['name'] === 'string' ? flags['name'] : undefined,
             defaultUsername: typeof flags['user'] === 'string' ? flags['user'] : undefined,
+            adminPassphrase: typeof flags['admin-passphrase'] === 'string' ? flags['admin-passphrase'] : undefined,
             shareDesktop: !flags['no-desktop'],
             installSunshine: !flags['no-sunshine']
           },
           420_000
+        )
+        if (asJson) console.log(JSON.stringify(r, null, 2))
+        else console.log(c.green(r.message))
+        return
+      }
+      if (act === 'admin') {
+        const arg = positional[3]
+        if (!arg) throw new Error('用法：labremote shared server admin <管理员个人口令> | clear')
+        const clear = arg === 'clear' || arg === 'off' || arg === 'none'
+        if (!asJson) console.error(c.dim(clear ? '正在解除管理员锚点绑定...' : '正在绑定管理员零知识同步锚点...'))
+        const r = await rpc<{ message: string }>(
+          ctl,
+          'shared.serverAdmin',
+          { adminPassphrase: clear ? null : arg },
+          240_000
         )
         if (asJson) console.log(JSON.stringify(r, null, 2))
         else console.log(c.green(r.message))
@@ -1143,7 +1159,7 @@ async function main(): Promise<void> {
         else console.log(c.green(r.message))
         return
       }
-      throw new Error('用法：labremote shared server on <共享口令> [...] | off')
+      throw new Error('用法：labremote shared server on <共享口令> [...] | admin <管理员口令|clear> | off')
     }
     throw new Error('用法：labremote shared <list|join|leave|scan|server>')
   }
@@ -1201,6 +1217,40 @@ async function main(): Promise<void> {
       return
     }
     throw new Error('用法：labremote sync [now|status|setup|disable|export|import]')
+  }
+
+  if (cmd === 'backup') {
+    const sub = positional[1] || 'list'
+    if (sub === 'list') {
+      const r = await rpc<{ backups: { file: string; mtimeMs: number; hosts: { id: string; name: string; host: string; os?: string }[]; keys: { id: string; name: string }[] }[] }>(
+        ctl,
+        'backup.list'
+      )
+      if (asJson) {
+        console.log(JSON.stringify(r, null, 2))
+        return
+      }
+      if (!r.backups.length) {
+        console.log(c.dim('没有找到可读的本地备份'))
+        return
+      }
+      for (const b of r.backups) {
+        const hs = b.hosts.map((h) => `${h.name}(${h.host})`).join('、') || '空'
+        console.log(`  • ${c.b(b.file)}  ${c.dim(new Date(b.mtimeMs).toLocaleString())}  主机: ${hs}`)
+      }
+      return
+    }
+    if (sub === 'restore') {
+      const file = positional[2]
+      if (!file) throw new Error('用法：labremote backup restore <备份文件名> [主机名...]')
+      const hosts = positional.slice(3)
+      const r = await rpc<{ addedHosts: string[]; addedKeys: string[] }>(ctl, 'backup.restore', { file, hosts: hosts.length ? hosts : undefined })
+      if (asJson) console.log(JSON.stringify(r, null, 2))
+      else if (r.addedHosts.length) console.log(c.green(`已从备份找回主机：${r.addedHosts.join('、')}${r.addedKeys.length ? `（含密钥：${r.addedKeys.join('、')}）` : ''}`))
+      else console.log(c.dim('没有需要找回的新主机（可能已存在于当前列表）'))
+      return
+    }
+    throw new Error('用法：labremote backup <list|restore>')
   }
 
   if (cmd === 'ssh-config') {

@@ -18,9 +18,12 @@ import { store, type SharedGroupFull, type SharedHostServerFull } from './store'
 import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunStatus } from './network-helper'
 import {
   applyEasyTierNetworks,
+  deriveAdminId,
+  deriveAdminVaultCredentials,
   deriveSharedGroup,
   emitSetupProgress
 } from './mesh-setup'
+import { ensureMeshSyncServer, stopMeshSyncServer } from './mesh-sync'
 import {
   canAutoInstallSunshine,
   deviceId,
@@ -103,8 +106,16 @@ async function buildLocalSharedCard(srv: SharedHostServerFull, sharedIp: string)
     sunshineInstalled: srv.shareDesktop && (sunInst || sunInfo !== null),
     sunshineRunning: srv.shareDesktop && sunInfo !== null,
     sunshineBusy: srv.shareDesktop && !!sunInfo?.streaming,
+    adminId: srv.adminVault?.adminId,
     updatedAt: Date.now()
   }
+}
+
+/** 根据当前个人口令派生的不可逆摘要，自动识别本机是否为该公用服务器的管理员（绝无明文口令比对） */
+export function isAdminForCard(card: Pick<SharedHostCard, 'adminId'>): boolean {
+  const gk = store.getFull().groupKey
+  if (!gk || !card.adminId) return false
+  return deriveAdminId(gk) === card.adminId
 }
 
 // ---------- 公用服务器只读名片广播服务（仅绑定在共享网 IP:47996） ----------
@@ -361,6 +372,11 @@ function reconcileAdoptedHost(card: SharedHostCard, all: SharedHostCard[]): { ho
       next.hostKey = card.hostKey
       changed = true
     }
+    // 若名片的不可逆 adminId 与本机个人口令匹配，自动授予管理员标记（无需手动去主机设置里勾选）
+    if (isAdminForCard(card) && !next.isAdmin) {
+      next.isAdmin = true
+      changed = true
+    }
     if (changed) store.putHost(next)
   }
   return { host: matched[0], keyChanged: false }
@@ -497,6 +513,7 @@ export async function adoptSharedHost(opts: {
     deviceId: card.deviceId,
     sharedGroupId: card.groupId,
     isSharedHost: true,
+    isAdmin: isAdminForCard(card) || undefined,
     hostKeyFingerprint: isContainerPort ? undefined : card.hostKeyFingerprint,
     hostKey: isContainerPort ? undefined : card.hostKey,
     moonlight: { ...DEFAULT_MOONLIGHT, enabled: !isContainerPort && card.sunshineInstalled },
@@ -535,10 +552,14 @@ export async function enableSharedServer(opts: {
   sshPort?: number
   shareDesktop?: boolean
   installSunshine?: boolean
+  /** 可选：绑定管理员个人口令（仅派生并保存不可逆 adminId 与零知识密文中转凭据，绝不存明文与解密密钥） */
+  adminPassphrase?: string
 }): Promise<{ server: SharedHostServerInfo; device: LocalDevice; message: string }> {
+  const prev = store.getSharedHostServer()
   const group = deriveSharedGroup(opts.passphrase, opts.groupName)
   const port = opts.sshPort && opts.sshPort > 0 && opts.sshPort <= 65535 ? Math.floor(opts.sshPort) : localSshPort()
   const shareDesktop = opts.shareDesktop !== false
+  const adminVault = opts.adminPassphrase?.trim() ? deriveAdminVaultCredentials(opts.adminPassphrase) : prev?.adminVault
 
   const srv: SharedHostServerFull = {
     groupId: group.id,
@@ -549,7 +570,8 @@ export async function enableSharedServer(opts: {
     displayName: (opts.displayName ?? '').trim() || hostname(),
     defaultUsername: (opts.defaultUsername ?? '').trim() || userInfo().username,
     sshPort: port,
-    shareDesktop
+    shareDesktop,
+    adminVault
   }
 
   // 1. Clash Verge TUN 共存
@@ -583,9 +605,10 @@ export async function enableSharedServer(opts: {
     }
   }
 
-  // 5. 启动只读名片广播服务（仅绑定共享网 IP:47996）
+  // 5. 启动只读名片广播服务（仅绑定共享网 IP:47996），若绑定了管理员零知识锚点则同时启动 47995 密文中转
   clearEasyTierCache()
   const boundIp = await ensureSharedCardServer()
+  if (srv.adminVault) await ensureMeshSyncServer().catch(() => null)
   const mesh = status.sharedMeshes?.find((m) => m.groupId === srv.groupId)
   const sharedIp = boundIp || mesh?.ip
   const serverInfo: SharedHostServerInfo = {
@@ -597,22 +620,51 @@ export async function enableSharedServer(opts: {
     defaultUsername: srv.defaultUsername,
     sshPort: srv.sshPort,
     shareDesktop: srv.shareDesktop,
+    hasAdminVault: !!srv.adminVault,
     running: !!sharedIp,
     sharedIp
   }
 
   const dev = await deviceInfo()
+  const vaultHint = srv.adminVault ? '，并已开启管理员零知识同步锚点（新电脑输管理员口令即可自动拉回整套设备并识别管理员身份）' : ''
   const message = sharedIp
-    ? `本机已作为「${srv.groupName}」公用服务器上线（共享网 IP：${sharedIp}）。其他同学用同一共享口令即可发现并接入，且完全不互通彼此的个人设备与密钥`
+    ? `本机已作为「${srv.groupName}」公用服务器上线（共享网 IP：${sharedIp}）${vaultHint}`
     : `已保存公用服务器配置，正在等待共享网络上线（10.126.${srv.subnet}.0/24）`
   emitSetupProgress({ phase: 'done', message })
   return { server: serverInfo, device: dev, message }
+}
+
+/** 为运行中的公用服务器绑定或清除管理员个人口令（零明文：仅保存不可逆校验与零知识密文中转凭据） */
+export async function setSharedServerAdmin(adminPassphrase: string | null): Promise<{ device: LocalDevice; message: string }> {
+  const srv = store.getSharedHostServer()
+  if (!srv) throw new Error('本机尚未开启公用服务器模式')
+  const next: SharedHostServerFull = {
+    ...srv,
+    adminVault: adminPassphrase?.trim() ? deriveAdminVaultCredentials(adminPassphrase) : undefined
+  }
+  store.setSharedHostServer(next)
+  await applyEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false })
+  clearEasyTierCache()
+  await ensureSharedCardServer().catch(() => null)
+  if (next.adminVault || store.getFull().groupKey) {
+    await ensureMeshSyncServer().catch(() => null)
+  } else {
+    stopMeshSyncServer()
+  }
+  const dev = await deviceInfo()
+  return {
+    device: dev,
+    message: next.adminVault
+      ? '已绑定管理员零知识同步锚点：你在任意新电脑输入该个人口令，即可自动拉回全部设备并识别管理员身份（本机不存明文口令与解密密钥）'
+      : '已解除公用服务器的管理员锚点绑定'
+  }
 }
 
 export async function disableSharedServer(): Promise<{ device: LocalDevice; message: string }> {
   const prev = store.getSharedHostServer()
   stopSharedCardServer()
   store.setSharedHostServer(null)
+  if (!store.getFull().groupKey) stopMeshSyncServer()
   const hasAnyMesh = !!store.getFull().groupKey || store.getSharedGroups().length > 0
   if (hasAnyMesh) {
     await applyEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false }).catch(() => {})
@@ -628,13 +680,16 @@ let sharedTimer: NodeJS.Timeout | null = null
 export function startSharedMeshLoop(): void {
   if (sharedTimer) return
   void ensureSharedCardServer().catch(() => null)
+  if (store.getSharedHostServer()?.adminVault) void ensureMeshSyncServer().catch(() => null)
   // 启动后 12 秒做一次静默共享组扫描（刷新公用机 IP），之后每 2 分钟巡检一次
   setTimeout(() => {
     void ensureSharedCardServer().catch(() => null)
+    if (store.getSharedHostServer()?.adminVault) void ensureMeshSyncServer().catch(() => null)
     if (store.getSharedGroups().length) void scanSharedGroups().catch(() => [])
   }, 12_000)
   sharedTimer = setInterval(() => {
     void ensureSharedCardServer().catch(() => null)
+    if (store.getSharedHostServer()?.adminVault) void ensureMeshSyncServer().catch(() => null)
     if (store.getSharedGroups().length) void scanSharedGroups().catch(() => [])
   }, 120_000)
 }

@@ -10,7 +10,7 @@ type Tab = 'basic' | 'auth' | 'desktop' | 'advanced'
 /** 用来比较有没有改过：没填和填了又清空算一样 */
 const snapshot = (h: HostConfig): string => JSON.stringify(h, (_k, v: unknown) => (v === '' ? undefined : v))
 
-export function HostEditor(props: { host: HostConfig | null; onClose: () => void }) {
+export function HostEditor(props: { host: HostConfig | null; initialTab?: Tab; onClose: () => void }) {
   const { config, selectHost } = useApp()
   const { toast, confirm, prompt } = useUi()
   const isNew = !props.host
@@ -23,7 +23,7 @@ export function HostEditor(props: { host: HostConfig | null; onClose: () => void
     setDraft(fn)
     setSaved(fn)
   }
-  const [tab, setTab] = useState<Tab>('basic')
+  const [tab, setTab] = useState<Tab>(props.initialTab ?? 'basic')
 
   // 编辑期间「自动查找」改了这台主机的地址：用户没动过地址栏的话跟着更新，避免保存时把旧 IP 写回去
   const liveHost = props.host ? config.hosts.find((h) => h.id === props.host!.id) : undefined
