@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedGroupInfo, SharedKeyChange, TransferJob } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedGroupInfo, SharedKeyChange, TransferJob, UpdateState } from '../../shared/types'
 
 export interface OpenTermOptions {
   hostId: string
@@ -43,6 +43,9 @@ export interface AppState {
   sessionRenamed: (hostId: string, from: string, to: string) => void
   editHost: (host: HostConfig | null, initialTab?: 'basic' | 'auth' | 'desktop' | 'advanced') => void
   openSettings: (tab?: string) => void
+  /** 软件自动更新状态 */
+  updateState: UpdateState | null
+  openUpdate: () => void
   refreshProbes: (force?: boolean) => void
 }
 

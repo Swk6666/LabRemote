@@ -1,8 +1,9 @@
 import { useApp } from '../context'
 import { AppIcon, Icon, Tile } from './ui'
-import { formatTime } from '../api'
+import { formatBytes, formatTime } from '../api'
 import { hostStatus, visibleHosts } from '../hostStatus'
 import { isActive, summary } from './Transfers'
+import { hasVisibleUpdate, isUpdateBusy, updatePercent } from './UpdateModal'
 import { OS_LABEL, type HostConfig } from '../../../shared/types'
 
 /** 侧边栏主机图标的颜色：按 id 固定一种，多台主机时容易区分 */
@@ -14,8 +15,12 @@ function avatarColor(id: string): string {
 }
 
 export function Sidebar() {
-  const { config, probes, streamingHosts, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers, openConflicts } = useApp()
+  const { config, probes, streamingHosts, discovery, selectedHostId, selectHost, editHost, openSettings, settings, transfers, openTransfers, openConflicts, updateState, openUpdate } =
+    useApp()
   const activeCount = transfers.filter(isActive).length
+  const showUpdateBtn = hasVisibleUpdate(updateState, settings.ignoredUpdateVersion)
+  const updateBusy = isUpdateBusy(updateState?.phase)
+  const updatePct = updatePercent(updateState)
   const shared = !!settings.shareDevice && config.hosts.some((h) => h.deviceId && h.deviceId === settings.deviceId && !h.isSharedHost && !h.sharedGroupId)
   const sharedGroups = config.sharedGroups ?? []
   const groupIds = new Set(sharedGroups.map((g) => g.id))
@@ -124,6 +129,30 @@ export function Sidebar() {
         </button>
       </div>
       <div className="side-bottom">
+        {showUpdateBtn && updateState && (
+          <button className="btn ghost side-btn update-btn" onClick={openUpdate}>
+            <Icon name={updateState.phase === 'error' ? 'alert' : 'download'} />
+            <span className="side-btn-text">
+              {updateBusy ? '正在更新…' : updateState.phase === 'error' ? '更新失败' : '发现新版本'}
+              <small>
+                {updateBusy
+                  ? updateState.phase === 'downloading' && updateState.speed
+                    ? `${formatBytes(updateState.speed)}/s`
+                    : updateState.message || '准备中…'
+                  : updateState.phase === 'error'
+                    ? '点击查看原因或重试'
+                    : `v${updateState.release?.version} · 点击查看`}
+              </small>
+            </span>
+            {updateState.phase === 'downloading' && updatePct != null ? (
+              <span className="side-badge">{updatePct}%</span>
+            ) : updateState.phase === 'error' ? (
+              <span className="side-badge warn">!</span>
+            ) : (
+              <span className="side-badge ok">{updateBusy ? '…' : '新'}</span>
+            )}
+          </button>
+        )}
         {!!config.syncConflicts?.length && (
           <button className="btn ghost side-btn" onClick={openConflicts}>
             <Icon name="alert" />

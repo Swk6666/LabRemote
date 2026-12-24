@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedGroupInfo, SharedKeyChange, TransferJob } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedGroupInfo, SharedKeyChange, TransferJob, UpdateState } from '../../shared/types'
 import { isRealName, needsRealName, normalizeName } from '../../shared/real-name'
 import { api, errMsg, formatTime, setRealNameAsker } from './api'
 import { AppCtx, type AppState, type OpenTermOptions } from './context'
@@ -11,6 +11,7 @@ import { TerminalView } from './components/TerminalView'
 import { Welcome } from './components/Welcome'
 import { TransfersModal } from './components/Transfers'
 import { SyncConflictsModal } from './components/SyncConflicts'
+import { UpdateModal } from './components/UpdateModal'
 import { Icon, useUi } from './components/ui'
 import { visibleHosts } from './hostStatus'
 
@@ -40,6 +41,9 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   const [transferMap, setTransferMap] = useState<Record<string, TransferJob>>({})
   const [showTransfers, setShowTransfers] = useState(false)
   const [showConflicts, setShowConflicts] = useState(false)
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null)
+  const [showUpdate, setShowUpdate] = useState(false)
+  const prevUpdatePhase = useRef<UpdateState['phase'] | null>(null)
   const [keyChanges, setKeyChanges] = useState<SharedKeyChange[]>([])
   const [pendingSharedMeshes, setPendingSharedMeshes] = useState<SharedGroupInfo[]>([])
   const transfers = useMemo(() => Object.values(transferMap), [transferMap])
@@ -83,12 +87,21 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       api.forward.onChanged(setForwards),
       api.forward.onFailures(setForwardFailures),
       api.forward.onAutoFailed((f) => toast(`端口转发「${f.name || '未命名'}」没能自动启动：${f.error}`, 'error')),
+      api.updater.onState((st) => {
+        const prev = prevUpdatePhase.current
+        prevUpdatePhase.current = st.phase
+        if (st.phase === 'error' && st.error && (prev === 'downloading' || prev === 'verifying' || prev === 'installing')) {
+          toast(`更新失败：${st.error}`, 'error')
+        }
+        setUpdateState(st)
+      }),
       api.sync.onStatus((m) => {
         if (/失败/.test(m)) toast(m, 'error')
         else if (/拉取|^已从|^已收到/.test(m)) toast(m, 'ok')
       })
     ]
     void api.forward.failures().then(setForwardFailures)
+    void api.updater.state().then(setUpdateState)
     return () => offs.forEach((f) => f())
   }, [toast])
 
@@ -366,6 +379,8 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     sessionRenamed,
     editHost: (host, initialTab) => setEditor({ host, initialTab }),
     openSettings: (tab) => setSettingsTab(tab ?? 'sync'),
+    updateState,
+    openUpdate: () => setShowUpdate(true),
     refreshProbes
   }
 
@@ -430,6 +445,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
       {settingsTab && <SettingsModal initialTab={settingsTab} onClose={() => setSettingsTab(null)} />}
       {showTransfers && <TransfersModal onClose={() => setShowTransfers(false)} />}
       {showConflicts && <SyncConflictsModal onClose={() => setShowConflicts(false)} />}
+      {showUpdate && <UpdateModal onClose={() => setShowUpdate(false)} />}
     </AppCtx.Provider>
   )
 }

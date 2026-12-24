@@ -9,9 +9,11 @@ import http from 'node:http'
 import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
+import type { HostConfig } from '../shared/types'
 import { store } from './store'
 import { getEasyTierStatus, getPersonalEasyTierPeers } from './network-helper'
 import { openMailbox, parseMailbox, sealMailbox } from './peersync'
+import { clearLocalPendingPairings, getLocalSunshineCreds, submitLocalSunshinePin, type LocalSunshineCreds } from './sunshine'
 import { inspectLocalSunshine } from './tcp'
 
 export const MESH_SYNC_PORT = 47995
@@ -103,7 +105,39 @@ function readReqBody(req: http.IncomingMessage): Promise<string> {
   })
 }
 
-export function createMeshSyncHttpServer(onPulled?: MeshSyncHandlers['onPulled'], vaultFilePath?: string): http.Server {
+export interface MeshPairHandlers {
+  getCreds?: () => LocalSunshineCreds | null
+  clearPending?: (creds: LocalSunshineCreds) => Promise<void>
+  submitPin?: (creds: LocalSunshineCreds, pin: string, clientName: string) => Promise<{ ok: boolean; error?: string }>
+}
+
+function readSmallBody(req: http.IncomingMessage, maxBytes = 4096): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (c: Buffer) => {
+      size += c.length
+      if (size > maxBytes) {
+        req.destroy()
+        reject(new Error('payload too large'))
+        return
+      }
+      chunks.push(c)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+export function createMeshSyncHttpServer(
+  onPulled?: MeshSyncHandlers['onPulled'],
+  vaultFilePath?: string,
+  pairHandlers?: MeshPairHandlers
+): http.Server {
+  const getCreds = pairHandlers?.getCreds ?? getLocalSunshineCreds
+  const clearPending = pairHandlers?.clearPending ?? clearLocalPendingPairings
+  const submitPinLocal = pairHandlers?.submitPin ?? submitLocalSunshinePin
+
   return http.createServer(async (req, res) => {
     const groupKey = store.getFull().groupKey
     const vaultAuth = !groupKey ? store.getSharedHostServer()?.adminVault?.authKey : undefined
@@ -131,6 +165,82 @@ export function createMeshSyncHttpServer(onPulled?: MeshSyncHandlers['onPulled']
         'X-LabRemote-Auth': signMeshBodyWithKey(activeKey, reply)
       })
       res.end(reply)
+      return
+    }
+    // 个人设备组内免 SSH 隧道自动配对 Moonlight（仅个人成员机开启；公用机零知识锚点模式禁止，公用机走 47996）
+    if (req.method === 'POST' && req.url === '/pair-clear') {
+      const authHeader = typeof req.headers['x-labremote-auth'] === 'string' ? req.headers['x-labremote-auth'] : undefined
+      if (!groupKey || !verifyMeshBody(groupKey, authHeader, 'POST:/pair-clear')) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      const creds = getCreds()
+      if (!creds) {
+        const reply = JSON.stringify({ ok: false, noCreds: true })
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Auth': signMeshBody(groupKey, reply) })
+        res.end(reply)
+        return
+      }
+      await clearPending(creds).catch(() => {})
+      const reply = JSON.stringify({ ok: true })
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Auth': signMeshBody(groupKey, reply) })
+      res.end(reply)
+      return
+    }
+    if (req.method === 'POST' && req.url === '/pair-pin') {
+      if (!groupKey) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      let raw = ''
+      try {
+        raw = await readSmallBody(req, 4096)
+      } catch {
+        res.writeHead(413)
+        res.end()
+        return
+      }
+      const authHeader = typeof req.headers['x-labremote-auth'] === 'string' ? req.headers['x-labremote-auth'] : undefined
+      if (!verifyMeshBody(groupKey, authHeader, `POST:/pair-pin:${raw}`)) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      let pin = ''
+      let clientName = ''
+      try {
+        const parsed = JSON.parse(raw) as { pin?: unknown; name?: unknown }
+        pin = typeof parsed?.pin === 'string' ? parsed.pin.trim() : ''
+        clientName = typeof parsed?.name === 'string' ? parsed.name.replace(/[\r\n\t\x00-\x1f]/g, ' ').trim().slice(0, 64) : ''
+      } catch {
+        res.writeHead(400)
+        res.end()
+        return
+      }
+      if (!/^\d{4}$/.test(pin)) {
+        res.writeHead(400)
+        res.end()
+        return
+      }
+      const creds = getCreds()
+      if (!creds) {
+        const reply = JSON.stringify({ ok: false, noCreds: true, error: '远端电脑尚未在本机保存 Sunshine 账号' })
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Auth': signMeshBody(groupKey, reply) })
+        res.end(reply)
+        return
+      }
+      try {
+        const r = await submitPinLocal(creds, pin, clientName || 'LabRemote')
+        const reply = JSON.stringify(r)
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Auth': signMeshBody(groupKey, reply) })
+        res.end(reply)
+      } catch (e) {
+        const reply = JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) })
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Auth': signMeshBody(groupKey, reply) })
+        res.end(reply)
+      }
       return
     }
     if (req.method !== 'POST' || req.url !== '/mailbox') {
@@ -442,5 +552,107 @@ export async function queryMeshSunshineStatus(
     }
   } catch {
     return null
+  }
+}
+
+function resolvePersonalMeshIp(host: HostConfig): { ip: string; groupKey: string } | null {
+  if (host.sharedGroupId || host.isSharedHost) return null
+  const groupKey = store.getFull().groupKey
+  if (!groupKey) return null
+  const etRoutes = (host.routes ?? []).filter((r) => r.kind === 'easytier' && r.address?.trim())
+  const ip =
+    etRoutes.find((r) => r.address.trim().startsWith('10.126.126.'))?.address.trim() ||
+    etRoutes[0]?.address.trim() ||
+    (host.host?.trim().startsWith('10.126.126.') ? host.host.trim() : '')
+  if (!ip) return null
+  return { ip, groupKey }
+}
+
+/** 该个人主机是否支持通过个人 EasyTier 47995 HMAC 接口自动提交配对 PIN（无需 SSH 隧道） */
+export function canMeshAutoPair(host: HostConfig): boolean {
+  return resolvePersonalMeshIp(host) !== null
+}
+
+async function postMeshSigned(
+  ip: string,
+  groupKey: string,
+  path: string,
+  payloadStr: string,
+  signPayload: string,
+  port = MESH_SYNC_PORT,
+  timeoutMs = 22000
+): Promise<{ status: number; json?: Record<string, unknown> } | null> {
+  const auth = signMeshBody(groupKey, signPayload)
+  const resp = await new Promise<{ status: number; auth?: string; body: string } | null>((resolve) => {
+    const req = http.request(
+      {
+        host: ip,
+        port,
+        path,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payloadStr),
+          'X-LabRemote-Auth': auth
+        }
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        let size = 0
+        res.on('data', (c: Buffer) => {
+          size += c.length
+          if (size <= 64 * 1024) chunks.push(c)
+        })
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            auth: typeof res.headers['x-labremote-auth'] === 'string' ? res.headers['x-labremote-auth'] : undefined,
+            body: Buffer.concat(chunks).toString('utf8')
+          })
+        })
+      }
+    )
+    req.setTimeout(timeoutMs, () => {
+      req.destroy()
+      resolve(null)
+    })
+    req.on('error', () => resolve(null))
+    req.end(payloadStr)
+  })
+  if (!resp) return null
+  if (resp.status !== 200) return { status: resp.status }
+  if (!verifyMeshBody(groupKey, resp.auth, resp.body)) return { status: 403 }
+  try {
+    return { status: 200, json: JSON.parse(resp.body) as Record<string, unknown> }
+  } catch {
+    return { status: 500 }
+  }
+}
+
+export async function clearMeshHostPendingPairings(host: HostConfig, port = MESH_SYNC_PORT): Promise<boolean> {
+  const ep = resolvePersonalMeshIp(host)
+  if (!ep) return false
+  const r = await postMeshSigned(ep.ip, ep.groupKey, '/pair-clear', '', 'POST:/pair-clear', port, 5000)
+  return !!(r && r.status === 200 && r.json?.ok === true)
+}
+
+export async function submitMeshHostPin(
+  host: HostConfig,
+  pin: string,
+  clientName: string,
+  port = MESH_SYNC_PORT
+): Promise<{ ok: boolean; unsupported?: boolean; noCreds?: boolean; error?: string }> {
+  const ep = resolvePersonalMeshIp(host)
+  if (!ep) return { ok: false, unsupported: true }
+  const payload = JSON.stringify({ pin, name: clientName })
+  const r = await postMeshSigned(ep.ip, ep.groupKey, '/pair-pin', payload, `POST:/pair-pin:${payload}`, port, 22000)
+  if (!r) return { ok: false, error: '无法连接远端电脑的个人网配对接口（47995）' }
+  if (r.status === 404 || r.status === 405) return { ok: false, unsupported: true }
+  if (r.status === 403) return { ok: false, error: '个人设备组鉴权失败' }
+  if (r.status !== 200 || !r.json) return { ok: false, error: `个人网配对接口返回异常（HTTP ${r.status}）` }
+  if (r.json.noCreds === true) return { ok: false, noCreds: true, error: String(r.json.error || '远端电脑尚未在本机保存 Sunshine 账号') }
+  return {
+    ok: r.json.ok === true,
+    error: typeof r.json.error === 'string' ? r.json.error : undefined
   }
 }

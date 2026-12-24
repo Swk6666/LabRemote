@@ -36,6 +36,7 @@ import * as sharedMesh from './shared-mesh'
 import * as peersync from './peersync'
 import * as sync from './sync'
 import * as integ from './integrations'
+import * as updater from './updater'
 
 interface CtlInfo {
   pid: number
@@ -828,6 +829,20 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       const apps = await sunshine.listSunshineApps(h.id)
       return { host: h.name, apps }
     }
+
+    // ---- 自动更新 ----
+    case 'updater.state':
+      return updater.getUpdateState()
+
+    case 'updater.check':
+      return updater.checkForUpdates({ silent: false })
+
+    case 'updater.install':
+      return updater.downloadAndInstall()
+
+    case 'updater.cancel':
+      updater.cancelUpdate()
+      return { ok: true }
 
     default:
       throw new Error(`未知命令：${method}`)

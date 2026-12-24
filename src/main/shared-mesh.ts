@@ -37,11 +37,14 @@ import {
   localLearnInfo,
   localOs,
   pickPrimary,
+  setupSunshineCreds,
   sshPort as localSshPort,
+  sunshineHasLocalCreds,
   sunshineInstalled
 } from './device'
 import { generateKey } from './keys'
 import { deployPublicKey } from './ssh'
+import { clearLocalPendingPairings, getLocalSunshineCreds, submitLocalSunshinePin, type LocalSunshineCreds } from './sunshine'
 import { inspectLocalSunshine, tcpProbe } from './tcp'
 import { probe as probeHost } from './routes'
 
@@ -107,6 +110,7 @@ async function buildLocalSharedCard(srv: SharedHostServerFull, sharedIp: string)
     sunshineInstalled: srv.shareDesktop && (sunInst || sunInfo !== null),
     sunshineRunning: srv.shareDesktop && sunInfo !== null,
     sunshineBusy: srv.shareDesktop && !!sunInfo?.streaming,
+    autoPairReady: srv.shareDesktop && !!getLocalSunshineCreds() && sunInfo !== null,
     adminId: srv.adminVault?.adminId,
     updatedAt: Date.now()
   }
@@ -125,16 +129,40 @@ let cardServer: http.Server | null = null
 let boundSharedIp = ''
 let boundGroupId = ''
 
+function readSmallBody(req: http.IncomingMessage, maxBytes = 4096): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    req.on('data', (c: Buffer) => {
+      size += c.length
+      if (size > maxBytes) {
+        req.destroy()
+        reject(new Error('body too large'))
+        return
+      }
+      chunks.push(c)
+    })
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+    req.on('error', reject)
+  })
+}
+
+export interface SharedPairHandlers {
+  getCreds?: () => LocalSunshineCreds | null
+  clearPending?: (creds: LocalSunshineCreds) => Promise<void>
+  submitPin?: (creds: LocalSunshineCreds, pin: string, clientName: string) => Promise<{ ok: boolean; error?: string }>
+}
+
 export function createSharedCardHttpServer(
   getServerCfg: () => SharedHostServerFull | undefined,
-  getCard: (srv: SharedHostServerFull) => Promise<SharedHostCard>
+  getCard: (srv: SharedHostServerFull) => Promise<SharedHostCard>,
+  pairHandlers?: SharedPairHandlers
 ): http.Server {
+  const getCreds = pairHandlers?.getCreds ?? getLocalSunshineCreds
+  const clearPending = pairHandlers?.clearPending ?? clearLocalPendingPairings
+  const submitPinLocal = pairHandlers?.submitPin ?? submitLocalSunshinePin
+
   return http.createServer(async (req, res) => {
-    if (req.method !== 'GET' || req.url !== '/card') {
-      res.writeHead(404)
-      res.end()
-      return
-    }
     const srv = getServerCfg()
     if (!srv) {
       res.writeHead(403)
@@ -142,23 +170,107 @@ export function createSharedCardHttpServer(
       return
     }
     const authHeader = typeof req.headers['x-labremote-shared-auth'] === 'string' ? req.headers['x-labremote-shared-auth'] : undefined
-    if (!verifySharedCardHeader(srv.groupKey, authHeader, `GET:/card:${srv.groupId}`)) {
-      res.writeHead(403)
-      res.end()
+
+    if (req.method === 'GET' && req.url === '/card') {
+      if (!verifySharedCardHeader(srv.groupKey, authHeader, `GET:/card:${srv.groupId}`)) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      try {
+        const card = await getCard(srv)
+        const body = JSON.stringify(card)
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body)
+        })
+        res.end(body)
+      } catch {
+        res.writeHead(500)
+        res.end()
+      }
       return
     }
-    try {
-      const card = await getCard(srv)
-      const body = JSON.stringify(card)
-      res.writeHead(200, {
-        'Content-Type': 'application/json',
-        'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body)
-      })
+
+    // 清理 Sunshine 残留 409 挂起配对会话（仅限持有共享组密钥且开启了远程桌面共享的服务器）
+    if (req.method === 'POST' && req.url === '/pair-clear') {
+      if (!srv.shareDesktop || !verifySharedCardHeader(srv.groupKey, authHeader, `POST:/pair-clear:${srv.groupId}`)) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      const creds = getCreds()
+      if (!creds) {
+        const body = JSON.stringify({ ok: false, noCreds: true })
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body) })
+        res.end(body)
+        return
+      }
+      await clearPending(creds).catch(() => {})
+      const body = JSON.stringify({ ok: true })
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body) })
       res.end(body)
-    } catch {
-      res.writeHead(500)
-      res.end()
+      return
     }
+
+    // 代同共享组成员在本机向 Sunshine 提交 4 位配对 PIN（绝不对外暴露 Sunshine 管理员密码或其他管理接口）
+    if (req.method === 'POST' && req.url === '/pair-pin') {
+      if (!srv.shareDesktop) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      let raw = ''
+      try {
+        raw = await readSmallBody(req, 4096)
+      } catch {
+        res.writeHead(413)
+        res.end()
+        return
+      }
+      if (!verifySharedCardHeader(srv.groupKey, authHeader, `POST:/pair-pin:${srv.groupId}:${raw}`)) {
+        res.writeHead(403)
+        res.end()
+        return
+      }
+      let pin = ''
+      let clientName = ''
+      try {
+        const parsed = JSON.parse(raw) as { pin?: unknown; name?: unknown }
+        pin = typeof parsed?.pin === 'string' ? parsed.pin.trim() : ''
+        clientName = typeof parsed?.name === 'string' ? parsed.name.replace(/[\r\n\t\x00-\x1f]/g, ' ').trim().slice(0, 64) : ''
+      } catch {
+        res.writeHead(400)
+        res.end()
+        return
+      }
+      if (!/^\d{4}$/.test(pin)) {
+        res.writeHead(400)
+        res.end()
+        return
+      }
+      const creds = getCreds()
+      if (!creds) {
+        const body = JSON.stringify({ ok: false, noCreds: true, error: '公用服务器尚未在本机保存 Sunshine 账号' })
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body) })
+        res.end(body)
+        return
+      }
+      try {
+        const r = await submitPinLocal(creds, pin, clientName || 'LabRemote')
+        const body = JSON.stringify(r)
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body) })
+        res.end(body)
+      } catch (e) {
+        const body = JSON.stringify({ ok: false, error: e instanceof Error ? e.message : String(e) })
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-LabRemote-Shared-Auth': signSharedCardHeader(srv.groupKey, body) })
+        res.end(body)
+      }
+      return
+    }
+
+    res.writeHead(404)
+    res.end()
   })
 }
 
@@ -268,13 +380,115 @@ export async function fetchSharedCard(
 
 /** 经共享公用机 47996 只读名片接口核实其 Sunshine 当前是否真的在实时串流（避免挂起会话误报） */
 export async function querySharedHostSunshineBusy(host: HostConfig): Promise<boolean | null> {
+  const ep = resolveSharedEndpoint(host)
+  if (!ep) return null
+  const card = await fetchSharedCard(ep.ip, ep.group, SHARED_CARD_PORT, 1500).catch(() => null)
+  return card ? !!card.sunshineBusy : null
+}
+
+function resolveSharedEndpoint(host: HostConfig): { ip: string; group: SharedGroupFull } | null {
   if (!host.sharedGroupId) return null
   const group = store.getSharedGroups().find((g) => g.id === host.sharedGroupId)
   if (!group) return null
-  const sharedIp = host.routes?.find((r) => r.kind === 'easytier')?.address?.trim() || host.host?.trim()
-  if (!sharedIp) return null
-  const card = await fetchSharedCard(sharedIp, group, SHARED_CARD_PORT, 1500).catch(() => null)
-  return card ? !!card.sunshineBusy : null
+  const prefix = `10.126.${group.subnet}.`
+  const etRoutes = (host.routes ?? []).filter((r) => r.kind === 'easytier' && r.address?.trim())
+  const ip =
+    etRoutes.find((r) => r.address.trim().startsWith(prefix))?.address.trim() ||
+    etRoutes[0]?.address.trim() ||
+    host.host?.trim()
+  if (!ip) return null
+  return { ip, group }
+}
+
+/** 该主机是否属于已加入的共享组（可尝试经 47996 HMAC 接口免密码自动配对 Moonlight） */
+export function canSharedAutoPair(host: HostConfig): boolean {
+  return resolveSharedEndpoint(host) !== null
+}
+
+async function postSharedSigned(
+  ip: string,
+  group: Pick<SharedGroupFull, 'id' | 'groupKey'>,
+  path: string,
+  payloadStr: string,
+  signPayload: string,
+  port = SHARED_CARD_PORT,
+  timeoutMs = 22000
+): Promise<{ status: number; json?: Record<string, unknown> } | null> {
+  const reqAuth = signSharedCardHeader(group.groupKey, signPayload)
+  const resp = await new Promise<{ status: number; auth?: string; body: string } | null>((resolve) => {
+    const req = http.request(
+      {
+        host: ip,
+        port,
+        path,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payloadStr),
+          'X-LabRemote-Shared-Auth': reqAuth
+        }
+      },
+      (res) => {
+        const chunks: Buffer[] = []
+        let size = 0
+        res.on('data', (c: Buffer) => {
+          size += c.length
+          if (size <= MAX_BODY_BYTES) chunks.push(c)
+        })
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            auth: typeof res.headers['x-labremote-shared-auth'] === 'string' ? res.headers['x-labremote-shared-auth'] : undefined,
+            body: Buffer.concat(chunks).toString('utf8')
+          })
+        })
+      }
+    )
+    req.setTimeout(timeoutMs, () => {
+      req.destroy()
+      resolve(null)
+    })
+    req.on('error', () => resolve(null))
+    req.end(payloadStr)
+  })
+  if (!resp) return null
+  if (resp.status !== 200) return { status: resp.status }
+  if (!verifySharedCardHeader(group.groupKey, resp.auth, resp.body)) return { status: 403 }
+  try {
+    return { status: 200, json: JSON.parse(resp.body) as Record<string, unknown> }
+  } catch {
+    return { status: 500 }
+  }
+}
+
+/** 经共享服务器 47996 接口清理 Sunshine 残留挂起配对会话（免密码） */
+export async function clearSharedHostPendingPairings(host: HostConfig, port = SHARED_CARD_PORT): Promise<boolean> {
+  const ep = resolveSharedEndpoint(host)
+  if (!ep) return false
+  const r = await postSharedSigned(ep.ip, ep.group, '/pair-clear', '', `POST:/pair-clear:${ep.group.id}`, port, 5000)
+  return !!(r && r.status === 200 && r.json?.ok === true)
+}
+
+/** 经共享服务器 47996 HMAC 接口代提交 4 位 Moonlight 配对 PIN（客户端绝不接触服务器 Sunshine 密码） */
+export async function submitSharedHostPin(
+  host: HostConfig,
+  pin: string,
+  clientName: string,
+  port = SHARED_CARD_PORT
+): Promise<{ ok: boolean; unsupported?: boolean; noCreds?: boolean; error?: string }> {
+  const ep = resolveSharedEndpoint(host)
+  if (!ep) return { ok: false, unsupported: true }
+  const payload = JSON.stringify({ pin, name: clientName })
+  const r = await postSharedSigned(ep.ip, ep.group, '/pair-pin', payload, `POST:/pair-pin:${ep.group.id}:${payload}`, port, 22000)
+  if (!r) return { ok: false, error: '无法连接公用服务器的配对服务（47996），请确认共享网在线' }
+  if (r.status === 404 || r.status === 405) return { ok: false, unsupported: true }
+  if (r.status === 403) return { ok: false, error: '共享组鉴权失败，或公用服务器未开启远程桌面共享' }
+  if (r.status !== 200 || !r.json) return { ok: false, error: `配对代理返回异常（HTTP ${r.status}）` }
+  if (r.json.noCreds === true) return { ok: false, noCreds: true, error: String(r.json.error || '公用服务器尚未在本机保存 Sunshine 账号') }
+  return {
+    ok: r.json.ok === true,
+    error: typeof r.json.error === 'string' ? r.json.error : undefined
+  }
 }
 
 // ---------- 公用机的主机指纹变了：先问用户，不自动采用 ----------
@@ -597,7 +811,7 @@ export async function enableSharedServer(opts: {
     await enableSsh().catch(() => {})
   }
 
-  // 4. 如允许远程桌面，确保 Sunshine 运行或按需安装
+  // 4. 如允许远程桌面，确保 Sunshine 运行或按需安装；全新未初始化的 Sunshine 自动生成本机账号以开启成员免密配对
   if (shareDesktop) {
     if (await sunshineInstalled().catch(() => false)) {
       await ensureSunshineRunningIfInstalled().catch(() => false)
@@ -605,6 +819,9 @@ export async function enableSharedServer(opts: {
       await installSunshine({
         onProgress: (p) => emitSetupProgress({ phase: 'sunshine', received: p.received, total: p.total, message: p.message })
       }).catch(() => {})
+    }
+    if ((await sunshineInstalled().catch(() => false)) && !getLocalSunshineCreds() && !(await sunshineHasLocalCreds().catch(() => true))) {
+      await setupSunshineCreds().catch(() => {})
     }
   }
 
@@ -624,6 +841,7 @@ export async function enableSharedServer(opts: {
     sshPort: srv.sshPort,
     shareDesktop: srv.shareDesktop,
     hasAdminVault: !!srv.adminVault,
+    autoPairReady: srv.shareDesktop && !!getLocalSunshineCreds(),
     running: !!sharedIp,
     sharedIp
   }

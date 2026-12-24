@@ -227,6 +227,14 @@ const api: Api = {
     installCli: call('sys:installCli'),
     background: call('sys:background'),
     setBackground: call('sys:setBackground')
+  },
+  updater: {
+    state: call('updater:state'),
+    check: call('updater:check'),
+    install: call('updater:install'),
+    cancel: call('updater:cancel'),
+    openRelease: call('updater:openRelease'),
+    onState: on('updater:state')
   }
 }
 

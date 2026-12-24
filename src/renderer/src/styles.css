@@ -1290,6 +1290,9 @@ pre.log.tall {
 .side-badge.warn {
   background: var(--orange);
 }
+.side-badge.ok {
+  background: var(--green);
+}
 
 /* ---------- 同步冲突 ---------- */
 .conflict-intro {
@@ -2506,4 +2509,117 @@ input[type='radio'] {
 .install-progress {
   font-size: 12px;
   color: var(--text-2);
+}
+
+/* ---------- 软件更新 ---------- */
+.update-btn .icon {
+  color: var(--green);
+}
+.update-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.update-head-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.update-ver-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 15px;
+}
+.update-notes-wrap {
+  margin-top: 14px;
+}
+.update-notes-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.update-notes {
+  max-height: 210px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  background: var(--fill-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.update-note-h {
+  font-weight: 600;
+  margin-top: 6px;
+  margin-bottom: 2px;
+}
+.update-note-h:first-child {
+  margin-top: 0;
+}
+.update-note-li {
+  display: flex;
+  gap: 6px;
+}
+.update-note-dot {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+.update-note-gap {
+  height: 6px;
+}
+.update-notes code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--fill);
+}
+.update-progress {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--r);
+  background: var(--fill-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.update-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.bar-fill.indeterminate {
+  width: 38%;
+  animation: update-slide 1.2s ease-in-out infinite;
+}
+@keyframes update-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+.update-error {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r);
+  background: var(--red-soft);
+  color: var(--red-text);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.update-error > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
 }

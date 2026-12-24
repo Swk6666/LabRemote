@@ -94,6 +94,7 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
           </span>
         )}
         {srv?.hasAdminVault && <span className="pill info">管理员锚点已绑定</span>}
+        {srv?.shareDesktop && srv.autoPairReady && <span className="pill ok">成员免密配对已就绪</span>}
       </div>
       <p className="muted small">
         每人用自己的口令维持<b>个人私有分组</b>（互不可见、不共享密钥）；实验室公用机（如 <code>bit</code>）放在独立的<b>共享分组</b>里单向广播地址，谁也不串号、不泄露私钥。
@@ -440,6 +441,23 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
               </AsyncButton>
             )}
           </div>
+          {srv && srv.shareDesktop && !srv.autoPairReady && (
+            <div className="notice warn row" style={{ gap: 10, alignItems: 'center' }}>
+              <span className="flex1 small">
+                本机尚未保存 Sunshine 网页账号：同学首次点「远程桌面」会提示尚未配对。点右侧一键初始化并保存在本机后，所有同共享组成员均可免密自动配对（密码绝不发给成员）。
+              </span>
+              <AsyncButton
+                className="small primary"
+                onClick={async () => {
+                  const msg = await api.device.setupSunshine({})
+                  toast(msg, 'ok')
+                  await onReload()
+                }}
+              >
+                开启成员免密配对
+              </AsyncButton>
+            </div>
+          )}
           {srv && (
             <div>
               <BackgroundOptions />

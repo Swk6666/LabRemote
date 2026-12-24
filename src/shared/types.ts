@@ -137,6 +137,8 @@ export interface SharedHostServerInfo {
   shareDesktop: boolean
   /** 是否已绑定管理员个人口令（仅存不可逆校验与零知识密文中转锚点，绝不保存明文口令与解密密钥） */
   hasAdminVault?: boolean
+  /** 本机是否已保存本地 Sunshine 账号（开启后同共享组成员可免密一键自动配对 Moonlight，不泄露密码） */
+  autoPairReady?: boolean
   running?: boolean
   sharedIp?: string
 }
@@ -159,6 +161,8 @@ export interface SharedHostCard {
   sunshineInstalled: boolean
   sunshineRunning: boolean
   sunshineBusy: boolean
+  /** 公用服务器是否支持同共享组成员免密码自动配对 Moonlight（经 47996 HMAC 代理提交 4 位 PIN） */
+  autoPairReady?: boolean
   /** 若公用服务器绑定了管理员口令，这里放其不可逆身份摘要（供管理员客户端自动识别并开启 isAdmin，无法反推口令） */
   adminId?: string
   updatedAt: number
@@ -274,6 +278,10 @@ export interface LocalSettings {
   memberName?: string
   /** 已经提示过「还在后台运行」 */
   keepRunningHinted?: boolean
+  /** 启动时自动检查软件更新（默认开启） */
+  autoCheckUpdates?: boolean
+  /** 已忽略提示的版本号（在侧边栏不再提醒，仍可在「关于」页手动更新） */
+  ignoredUpdateVersion?: string
 }
 
 /** 后台运行的设置 */
@@ -974,4 +982,48 @@ export function emptyHost(): HostConfig {
     forwards: [],
     snippets: []
   }
+}
+
+/** 软件自动更新状态 */
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up-to-date'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'restarting'
+  | 'error'
+
+export type UpdateInstallMode = 'mac-dmg' | 'win-nsis' | 'win-portable' | 'linux-deb' | 'linux-appimage' | 'dev' | 'unsupported'
+
+export interface UpdateReleaseInfo {
+  version: string
+  tag: string
+  name?: string
+  notes?: string
+  publishedAt?: string
+  releaseUrl: string
+  assetName?: string
+  assetSize?: number
+  assetUrl?: string
+  /** 是否支持当前安装方式一键覆盖安装并重启 */
+  canAutoInstall: boolean
+  /** 不能一键覆盖时的原因说明 */
+  manualReason?: string
+}
+
+export interface UpdateState {
+  phase: UpdatePhase
+  currentVersion: string
+  installMode: UpdateInstallMode
+  release?: UpdateReleaseInfo
+  received?: number
+  total?: number
+  /** 下载速度（字节/秒） */
+  speed?: number
+  message?: string
+  error?: string
+  checkedAt?: number
 }

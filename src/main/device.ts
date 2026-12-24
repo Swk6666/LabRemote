@@ -1075,8 +1075,9 @@ export async function info(): Promise<LocalDevice> {
   for (const r of routes) addresses.push({ kind: r.kind as RouteKind, address: r.address, iface: '' })
   const srvCfg = store.getSettings().sharedHostServer
   const srvMesh = srvCfg ? easytier?.sharedMeshes?.find((m) => m.groupId === srvCfg.groupId) : undefined
+  const hasSunAcct = !!(own?.sunshine.username && own.sunshine.password) || (!own && !!store.getLocalSunshineCreds())
   const sharedServer = srvCfg
-    ? { ...srvCfg, running: !!srvMesh?.running, sharedIp: srvMesh?.ip }
+    ? { ...srvCfg, autoPairReady: srvCfg.shareDesktop && hasSunAcct && sunUp !== null, running: !!srvMesh?.running, sharedIp: srvMesh?.ip }
     : undefined
   return {
     deviceId: id,

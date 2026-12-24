@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { Appearance, MoonlightStatus } from '../../../shared/types'
-import { api, errMsg, formatTime } from '../api'
+import { api, errMsg, formatAgo, formatTime } from '../api'
 import { useApp } from '../context'
 import { BackgroundOptions } from './BackgroundOptions'
 import { AppIcon, AsyncButton, Field, Icon, Modal, NumberInput, Tile, useUi } from './ui'
 import { ExportPanel, ImportPanel, SyncDirSetup } from './SyncPanels'
 import { DeviceTab } from './ThisDevice'
+import { isUpdateBusy, updatePercent } from './UpdateModal'
 
 type Tab = 'device' | 'sync' | 'keys' | 'moonlight' | 'integration' | 'appearance' | 'terminal' | 'about'
 
@@ -22,7 +23,9 @@ const TABS: [Tab, string, string, string][] = [
 ]
 
 export function SettingsModal({ initialTab, onClose }: { initialTab?: string; onClose: () => void }) {
+  const { updateState } = useApp()
   const [tab, setTab] = useState<Tab>((initialTab as Tab) || 'sync')
+  const hasNewVersion = !!updateState?.release && updateState.phase !== 'up-to-date'
   return (
     <Modal title="设置" onClose={onClose} width={820}>
       <div className="settings">
@@ -31,6 +34,7 @@ export function SettingsModal({ initialTab, onClose }: { initialTab?: string; on
             <button key={k} className={`settings-nav-btn ${tab === k ? 'active' : ''}`} onClick={() => setTab(k)}>
               <Tile icon={icon} color={color} size={13} />
               {label}
+              {k === 'about' && hasNewVersion && <span className="side-badge ok">新</span>}
             </button>
           ))}
         </div>
@@ -42,7 +46,7 @@ export function SettingsModal({ initialTab, onClose }: { initialTab?: string; on
           {tab === 'integration' && <IntegrationTab />}
           {tab === 'appearance' && <AppearanceTab />}
           {tab === 'terminal' && <TerminalTab />}
-          {tab === 'about' && <AboutTab />}
+          {tab === 'about' && <AboutTab onCloseSettings={onClose} />}
         </div>
       </div>
     </Modal>
@@ -326,9 +330,25 @@ function TerminalTab() {
   )
 }
 
-function AboutTab() {
+function AboutTab({ onCloseSettings }: { onCloseSettings: () => void }) {
+  const { settings, updateState, openUpdate } = useApp()
+  const { toast } = useUi()
   const [info, setInfo] = useState<{ version: string; platform: string; dataDir: string } | null>(null)
   useEffect(() => void api.sys.info().then(setInfo), [])
+  const busy = isUpdateBusy(updateState?.phase)
+  const pct = updatePercent(updateState)
+  const rel = updateState?.release
+  const statusLabel = (() => {
+    if (!updateState || updateState.phase === 'idle') return '尚未检查'
+    if (updateState.phase === 'checking') return '正在检查最新版本…'
+    if (updateState.phase === 'up-to-date') return '已是最新版本'
+    if (updateState.phase === 'available' && rel) return `发现新版本 v${rel.version}`
+    if (updateState.phase === 'downloading') return `正在下载更新${pct != null ? `（${pct}%）` : '…'}`
+    if (busy) return updateState.message || '正在安装更新…'
+    if (updateState.phase === 'error') return `检查失败：${updateState.error ?? '未知错误'}`
+    return '尚未检查'
+  })()
+
   return (
     <div>
       <div className="row" style={{ gap: 14, margin: '2px 0 14px' }}>
@@ -339,6 +359,53 @@ function AboutTab() {
         </div>
       </div>
       <p className="muted">SSH 终端 · Moonlight 远程桌面 · Docker 管理 · 文件传输 · 端口转发 · 配置同步</p>
+
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="kv">
+          <span>软件更新</span>
+          <span>
+            {statusLabel}
+            {updateState?.checkedAt ? <span className="muted small"> · 上次检查：{formatAgo(updateState.checkedAt)}</span> : null}
+          </span>
+        </div>
+        <div className="row" style={{ flexWrap: 'wrap' }}>
+          <AsyncButton
+            className={rel ? undefined : 'primary'}
+            disabled={busy || updateState?.phase === 'checking'}
+            onClick={async () => {
+              const st = await api.updater.check()
+              if (st.phase === 'up-to-date') toast(`当前已是最新版本（v${st.currentVersion}）`, 'ok')
+              else if (st.phase === 'available' && st.release) toast(`发现新版本 v${st.release.version}`, 'ok')
+              else if (st.phase === 'error' && st.error) toast(st.error, 'error')
+            }}
+          >
+            <Icon name="refresh" size={14} /> 检查更新
+          </AsyncButton>
+          {rel && (
+            <button
+              className="btn primary"
+              onClick={() => {
+                onCloseSettings()
+                openUpdate()
+              }}
+            >
+              <Icon name="download" size={14} /> {busy ? '查看更新进度' : `更新到 v${rel.version}`}
+            </button>
+          )}
+          <AsyncButton className="ghost" onClick={() => api.updater.openRelease()}>
+            <Icon name="link" size={14} /> GitHub Releases
+          </AsyncButton>
+        </div>
+        <label className="check" style={{ marginTop: 10 }}>
+          <input
+            type="checkbox"
+            checked={settings.autoCheckUpdates !== false}
+            onChange={(e) => void api.settings.update({ autoCheckUpdates: e.target.checked })}
+          />{' '}
+          启动时自动检查更新（发现新版在左下角提示，由你决定是否更新）
+        </label>
+      </div>
+
       <div className="kv">
         <span>平台</span>
         <span>{info?.platform}</span>

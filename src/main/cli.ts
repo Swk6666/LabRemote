@@ -170,6 +170,7 @@ function help(): void {
   sync [now|status|setup|disable|export|import]
                                立即同步、配置网盘同步目录或导入导出加密配置
   snippet list|add|rm          管理全局快捷命令
+  update [check|install]       检查 LabRemote 新版本或一键下载覆盖更新并重启
   ssh-config                   刷新 ~/.ssh/config
   open                         唤起 LabRemote 图形界面`)
 }
@@ -1258,6 +1259,50 @@ async function main(): Promise<void> {
       return
     }
     throw new Error('用法：labremote backup <list|restore>')
+  }
+
+  if (cmd === 'update') {
+    const sub = positional[1] || 'check'
+    if (sub === 'check' || sub === 'status') {
+      const st = await rpc<{
+        phase: string
+        currentVersion: string
+        installMode: string
+        release?: { version: string; assetName?: string; canAutoInstall: boolean; manualReason?: string; releaseUrl: string }
+        error?: string
+      }>(ctl, sub === 'status' ? 'updater.state' : 'updater.check', {}, 60_000)
+      if (asJson) {
+        console.log(JSON.stringify(st, null, 2))
+        return
+      }
+      if (st.phase === 'error') throw new Error(st.error || '检查更新失败')
+      if (st.release && st.phase !== 'up-to-date') {
+        console.log(c.green(`发现新版本：v${st.currentVersion} → v${st.release.version}`))
+        if (st.release.assetName) console.log(`  安装包：${st.release.assetName}`)
+        console.log(`  发布页：${st.release.releaseUrl}`)
+        if (st.release.canAutoInstall) console.log(c.dim('运行 labremote update install 可下载并自动覆盖重启'))
+        else if (st.release.manualReason) console.log(c.yellow(st.release.manualReason))
+      } else {
+        console.log(c.green(`当前已是最新版本（v${st.currentVersion}）`))
+      }
+      return
+    }
+    if (sub === 'install') {
+      const st = await rpc<{ phase: string; currentVersion: string; release?: { version: string }; message?: string; error?: string }>(
+        ctl,
+        'updater.install',
+        {},
+        600_000
+      )
+      if (asJson) {
+        console.log(JSON.stringify(st, null, 2))
+        return
+      }
+      if (st.phase === 'error') throw new Error(st.error || '更新安装失败')
+      console.log(c.green(st.message || `已开始更新到 v${st.release?.version ?? ''}，LabRemote 即将自动重启`))
+      return
+    }
+    throw new Error('用法：labremote update [check|status|install]')
   }
 
   if (cmd === 'ssh-config') {

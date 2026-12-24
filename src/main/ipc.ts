@@ -34,6 +34,7 @@ import * as setupAll from './setup-all'
 import * as sharedMesh from './shared-mesh'
 import { backgroundStatus, setBackground } from './background'
 import * as overlay from './overlay'
+import * as updater from './updater'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Handler = (e: IpcMainInvokeEvent, ...args: any[]) => unknown
@@ -431,6 +432,13 @@ export function registerIpc(): void {
   handle('sys:background', () => backgroundStatus())
   handle('sys:setBackground', (_e, patch: Partial<BackgroundStatus>) => setBackground(patch))
 
+  // ---- 自动更新 ----
+  handle('updater:state', () => updater.getUpdateState())
+  handle('updater:check', () => updater.checkForUpdates({ silent: false }))
+  handle('updater:install', () => updater.downloadAndInstall())
+  handle('updater:cancel', () => updater.cancelUpdate())
+  handle('updater:openRelease', () => updater.openReleasePage())
+
   // ---- 主进程 -> 界面 推送 ----
   store.on('config-changed', () => broadcast('config:changed', store.getPublic()))
   store.on('settings-changed', () => broadcast('settings:changed', store.getSettings()))
@@ -450,6 +458,7 @@ export function registerIpc(): void {
   moon.moonlightEvents.on('state', (s) => broadcast('moonlight:state', s))
   moon.moonlightEvents.on('paired', (s) => broadcast('moonlight:paired', s))
   discovery.discoveryEvents.on('state', (s) => broadcast('discovery:state', s))
+  updater.updaterEvents.on('state', (s) => broadcast('updater:state', s))
   peersync.setOnPulledAutoShare(async () => {
     await device.authorizeKey()
     await device.share({})

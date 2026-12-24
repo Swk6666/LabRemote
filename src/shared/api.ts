@@ -41,6 +41,7 @@ import type {
   WriteTextResult,
   TmuxSession,
   TransferJob,
+  UpdateState,
   WebPage
 } from './types'
 
@@ -390,5 +391,14 @@ export interface Api {
     /** 关掉窗口后留在托盘、登录后自动启动 */
     background(): Promise<BackgroundStatus>
     setBackground(patch: Partial<BackgroundStatus>): Promise<BackgroundStatus>
+  }
+  /** 软件自动更新 */
+  updater: {
+    state(): Promise<UpdateState>
+    check(): Promise<UpdateState>
+    install(): Promise<UpdateState>
+    cancel(): Promise<void>
+    openRelease(): Promise<void>
+    onState(cb: (s: UpdateState) => void): Unsubscribe
   }
 }

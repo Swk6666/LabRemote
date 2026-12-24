@@ -522,6 +522,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
   const running = !!streamingHosts[host.id]
   const [lastError, setLastError] = useState<string | null>(null)
   const [pin, setPin] = useState<string | null>(null)
+  const [pinNote, setPinNote] = useState<string | null>(null)
   const sunshineUp = probes[host.id]?.sunshine != null
   const sunshineBusy = !!probes[host.id]?.sunshineBusy
   const installer = useMoonlightInstall()
@@ -535,6 +536,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
     const off2 = api.moonlight.onPaired((s) => {
       if (s.hostId !== host.id) return
       setPin(null)
+      setPinNote(null)
       toast(s.ok ? 'Moonlight 配对成功' : 'Moonlight 配对未完成', s.ok ? 'ok' : 'error')
     })
     return () => {
@@ -566,6 +568,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
     const r = await api.moonlight.pair(host.id)
     if (r.manualPin) {
       setPin(r.manualPin)
+      setPinNote(r.message)
       return
     }
     toast(r.message, r.ok ? 'ok' : 'error')
@@ -642,7 +645,7 @@ function MoonlightCard({ host }: { host: HostConfig }) {
       </div>
       {pin && (
         <div className="notice">
-          Moonlight 正在等待配对。因为没有填写 Sunshine 账号，请在 Sunshine 网页的 <b>PIN</b> 页面输入：
+          {pinNote || 'Moonlight 正在等待配对。请在 Sunshine 网页的 PIN 页面输入：'}
           <div className="pin">{pin}</div>
           <AsyncButton onClick={() => api.forward.openSunshineWeb(host.id)}>
             <Icon name="link" /> 打开 Sunshine 网页（经 SSH 隧道）

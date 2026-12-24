@@ -13,6 +13,7 @@ import { dropAll, dropPersistentTerminals } from './ssh'
 import { clearSshBackoff } from './tcp'
 import { stopAll } from './forward'
 import { HIDDEN_ARG, hintStillRunning, initBackground, launchedHidden, staysInBackground, windowOpened } from './background'
+import { initUpdater, stopUpdater } from './updater'
 
 let mainWindow: BrowserWindow | null = null
 let quitting = false
@@ -126,6 +127,7 @@ if (!app.requestSingleInstanceLock()) {
     initSync()
     startSharedMeshLoop()
     startRelayMonitor()
+    initUpdater()
     buildMenu()
     const hidden = launchedHidden()
     initBackground({ show: showMainWindow, hidden })
@@ -152,6 +154,7 @@ if (!app.requestSingleInstanceLock()) {
     void Promise.race([Promise.all([flushTransfers(), store.flush()]), new Promise((r) => setTimeout(r, 2000))]).finally(() => {
       stopRelayMonitor()
       stopSharedMeshLoop()
+      stopUpdater()
       stopCliServer()
       stopMeshSyncServer()
       stopAll()

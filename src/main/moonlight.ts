@@ -3,13 +3,15 @@ import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, hostname } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { StringDecoder } from 'node:string_decoder'
 import type { Readable } from 'node:stream'
 import type { MoonlightOptions, MoonlightStatus, StreamPatch } from '../shared/types'
 import { store } from './store'
 import { clearPendingPairings, closeSunshineApp, submitPin } from './sunshine'
+import { canSharedAutoPair, clearSharedHostPendingPairings, submitSharedHostPin } from './shared-mesh'
+import { canMeshAutoPair, clearMeshHostPendingPairings, submitMeshHostPin } from './mesh-sync'
 import { exec, execScript } from './ssh'
 import { activeRoute, ensureFresh, invalidateSunshineBusyCache, streamAddress } from './routes'
 import { sunshineInspect } from './tcp'
@@ -17,11 +19,54 @@ import * as quality from './quality'
 
 export const moonlightEvents = new EventEmitter()
 
+const utf8Fatal = new TextDecoder('utf-8', { fatal: true })
+const gbDecoder = (() => {
+  try {
+    return new TextDecoder('gb18030')
+  } catch {
+    return null
+  }
+})()
+
+/**
+ * 逐行解码 Moonlight CLI 输出：
+ * 中文 Windows 上 Moonlight.exe 的 Qt 日志可能是 UTF-8，而 CLI 提示行（如「电脑 xxx 未配对」）是系统代码页 GBK/GB18030，
+ * 混在一起用纯 UTF-8 解码会变成乱码导致自动配对识别失败；这里逐行优先严格 UTF-8，失败则用 GB18030 解码。
+ */
+export function decodeCliOutput(buf: Buffer | string): string {
+  if (typeof buf === 'string') return buf
+  if (!buf.length) return ''
+  const parts: string[] = []
+  let start = 0
+  for (let i = 0; i <= buf.length; i++) {
+    if (i < buf.length && buf[i] !== 0x0a) continue
+    const slice = buf.subarray(start, i < buf.length ? i + 1 : i)
+    start = i + 1
+    if (!slice.length) continue
+    try {
+      parts.push(utf8Fatal.decode(slice))
+    } catch {
+      parts.push(gbDecoder ? gbDecoder.decode(slice) : slice.toString('utf8'))
+    }
+  }
+  return parts.join('')
+}
+
+/** 判断 Moonlight list 输出是否表示尚未与远端配对（覆盖中英文、繁中、日韩及常见欧洲语言） */
+export const UNPAIRED_RE =
+  /not (?:been )?paired|unpaired|must pair|pair with .* first|未配对|尚未配对|没有配对|未配對|尚未配對|未與|尚未与.+配对|使用\s*Moonlight\s*配对|使用\s*Moonlight\s*配對|ペアリング|페어링|nicht gekoppelt|non appairé|no está emparejad|не сопряжен/i
+
+/** 判断 Moonlight list 错误输出是否明确属于连不上/超时/客户端启动失败（非未配对） */
+const CONNECT_OR_LAUNCH_ERR_RE =
+  /failed to connect|unable to connect|cannot connect|connection refused|timed out|timeout|host unreachable|network is unreachable|无法连接|無法連線|连接超时|連線逾時|连接被拒绝|拒绝连接|qt\.qpa|could not load the qt|error while loading shared libraries|no such file/i
+
 function run(cmd: string, args: string[], timeoutMs = 15000): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       const raw: unknown = err ? (err as { code?: unknown }).code : 0
-      resolve({ code: typeof raw === 'number' ? raw : 1, out: `${stdout}\n${stderr}` })
+      const outStr = decodeCliOutput(stdout as unknown as Buffer)
+      const errStr = decodeCliOutput(stderr as unknown as Buffer)
+      resolve({ code: typeof raw === 'number' ? raw : 1, out: `${outStr}\n${errStr}` })
     })
   })
 }
@@ -58,7 +103,14 @@ export async function findMoonlight(): Promise<string[] | null> {
   } else if (process.platform === 'darwin') {
     candidates.push('/Applications/Moonlight.app/Contents/MacOS/Moonlight', join(home, 'Applications/Moonlight.app/Contents/MacOS/Moonlight'))
   } else {
-    candidates.push(join(home, '.local/bin/moonlight'), '/usr/bin/moonlight', '/usr/local/bin/moonlight', '/snap/bin/moonlight')
+    const xdgData = process.env['XDG_DATA_HOME'] || join(home, '.local', 'share')
+    candidates.push(
+      join(xdgData, 'moonlight-labremote', 'AppRun'),
+      join(home, '.local/bin/moonlight'),
+      '/usr/bin/moonlight',
+      '/usr/local/bin/moonlight',
+      '/snap/bin/moonlight'
+    )
   }
   for (const c of candidates) if (existsSync(c)) return [c]
   for (const name of ['moonlight', 'moonlight-qt', 'Moonlight']) {
@@ -112,12 +164,23 @@ async function ensurePaired(hostId: string): Promise<void> {
     pairedHosts.add(hostId)
     return
   }
-  if (!/not been paired|not paired|unpaired|未配对|尚未配对|没有配对|未與|尚未配對/i.test(r.output)) return
+  let unpaired = UNPAIRED_RE.test(r.output)
+  if (!unpaired && !CONNECT_OR_LAUNCH_ERR_RE.test(r.output)) {
+    // 语言无关兜底：若 Moonlight list 失败且不是连不上/启动异常，同时确认远端 Sunshine 47989 确实在线，则视为尚未配对
+    const cleanHost = (await moonlightHost(hostId).catch(() => '')).replace(/^\[(.*)\]$/, '$1')
+    if (cleanHost && (await sunshineInspect(cleanHost, 47989, 2000).catch(() => null)) !== null) {
+      unpaired = true
+    }
+  }
+  if (!unpaired) return
   const h = store.getHost(hostId)
-  if (!(h.sunshine.username && h.sunshine.password)) {
+  const hasDirect = !!(h.sunshine.username && h.sunshine.password)
+  const hasShared = !hasDirect && canSharedAutoPair(h)
+  const hasMesh = !hasDirect && !hasShared && canMeshAutoPair(h)
+  if (!hasDirect && !hasShared && !hasMesh) {
     throw new Error('还没有和这台电脑配对：在主机「概览」的远程桌面卡片里点「配对这台电脑」（在那台电脑的「本机」里填上 Sunshine 网页账号，以后就能自动配对）')
   }
-  const p = await pair(hostId)
+  const p = await pair(hostId, { allowManualFallback: false })
   if (!p.ok) throw new Error(`自动配对失败：${p.message}`)
   pairedHosts.add(hostId)
 }
@@ -160,26 +223,32 @@ class MoonlightOutput {
     }
   }
 
-  /** 按行读一路输出（stdout、stderr 各一路） */
+  /** 按行读一路输出（stdout、stderr 各一路；逐行兼容 UTF-8 / Windows GB18030） */
   attach(stream: Readable | null): void {
     if (!stream) return
-    const decoder = new StringDecoder('utf8')
-    let rest = ''
+    let rest: Buffer = Buffer.alloc(0)
     let done = false
     const flush = (): void => {
       if (done) return
       done = true
-      this.line(rest + decoder.end())
-      rest = ''
+      if (rest.length) this.line(decodeCliOutput(rest))
+      rest = Buffer.alloc(0)
     }
     stream.on('data', (d: Buffer) => {
       if (done) return
-      const parts = (rest + decoder.write(d)).split(/\r?\n/)
-      rest = parts.pop() ?? ''
-      for (const p of parts) this.line(p)
+      const buf = rest.length ? Buffer.concat([rest, d]) : d
+      let start = 0
+      for (let i = 0; i < buf.length; i++) {
+        if (buf[i] === 0x0a) {
+          const end = i > start && buf[i - 1] === 0x0d ? i - 1 : i
+          this.line(decodeCliOutput(buf.subarray(start, end)))
+          start = i + 1
+        }
+      }
+      rest = start < buf.length ? Buffer.from(buf.subarray(start)) : Buffer.alloc(0)
       if (rest.length > 8192) {
-        this.line(rest)
-        rest = ''
+        this.line(decodeCliOutput(rest))
+        rest = Buffer.alloc(0)
       }
     })
     stream.on('end', flush)
@@ -540,7 +609,19 @@ export function disconnect(hostId: string): void {
 export async function listApps(hostId: string, timeoutMs = 30000): Promise<{ paired: boolean; apps: string[]; output: string }> {
   const [cmd, ...prefix] = await requireMoonlight()
   const r = await run(cmd, [...prefix, 'list', await moonlightHost(hostId)], timeoutMs)
-  const apps = r.out
+  let output = r.out
+  if (r.code !== 0) {
+    const m = /Redirecting log output to (.+?)\s*$/m.exec(output)
+    if (m) {
+      try {
+        const extra = readFileSync(m[1].trim(), 'utf8')
+        if (extra.trim()) output = `${output}\n${extra.slice(-1500)}`
+      } catch {
+        /* 日志文件读不到时忽略 */
+      }
+    }
+  }
+  const apps = output
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(
@@ -550,33 +631,54 @@ export async function listApps(hostId: string, timeoutMs = 30000): Promise<{ pai
         !/^(Usage|Error|Qt|SDL|Redirecting log output to )/i.test(l) &&
         !/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+Moonlight\[/.test(l)
     )
-  return { paired: r.code === 0, apps: r.code === 0 ? apps : [], output: r.out.slice(-2000) }
+  return { paired: r.code === 0, apps: r.code === 0 ? apps : [], output: output.slice(-2000) }
 }
 
 /**
- * 自动配对：本机 Moonlight 用随机 PIN 发起配对，同时通过 SSH 隧道把 PIN 提交给服务器上的 Sunshine。
- * 没有 Sunshine 账号密码时返回 manualPin，界面提示用户手动在 Sunshine 网页输入。
+ * 自动配对（全平台通用：Windows / macOS / Linux 原生、AppImage、Flatpak）：
+ * 1. 若配置了 Sunshine 网页账号密码，经 SSH 隧道直接提交 PIN（SSH 不可用时若同处个人网自动回退到 47995）；
+ * 2. 若属于已加入的实验室共享组，经公用机 47996 HMAC 接口由服务器本机代提交 PIN（绝不向成员泄露 Sunshine 密码）；
+ * 3. 若属于个人设备组，经远端 47995 HMAC 接口由远端本机代提交 PIN（无需 SSH 隧道）；
+ * 4. 若均不可用（或远端尚未保存本地 Sunshine 账号），按需回退到手动 4 位 PIN 模式。
  */
-export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: string; message: string }> {
+export async function pair(hostId: string, opts: { allowManualFallback?: boolean } = {}): Promise<{ ok: boolean; manualPin?: string; message: string }> {
+  const allowManualFallback = opts.allowManualFallback !== false
   const [cmd, ...prefix] = await requireMoonlight()
+  const flatpak = basename(cmd) === 'flatpak'
   const h = store.getHost(hostId)
-  const auto = !!(h.sunshine.username && h.sunshine.password)
-  // 发起新配对前先清掉新版 Sunshine 里可能残留的 409 挂起配对会话
-  if (auto) {
-    await clearPendingPairings(hostId).catch(() => {})
+  let mode: 'direct' | 'shared' | 'mesh' | 'manual' =
+    h.sunshine.username && h.sunshine.password
+      ? 'direct'
+      : canSharedAutoPair(h)
+        ? 'shared'
+        : canMeshAutoPair(h)
+          ? 'mesh'
+          : 'manual'
+
+  const clearForMode = async (m: typeof mode): Promise<void> => {
+    if (m === 'direct') await clearPendingPairings(hostId).catch(() => {})
+    else if (m === 'shared') await clearSharedHostPendingPairings(h).catch(() => false)
+    else if (m === 'mesh') await clearMeshHostPendingPairings(h).catch(() => false)
   }
+
+  // 发起新配对前先清掉新版 Sunshine 里可能残留的 409 挂起配对会话
+  await clearForMode(mode)
+
   const pin = String(Math.floor(1000 + Math.random() * 9000))
   const lines: string[] = []
   let redirectedLogPath = ''
   const onChunk = (d: Buffer): void => {
-    const text = d.toString()
+    const text = decodeCliOutput(d)
     tail(lines, text)
     if (!redirectedLogPath) {
       const m = /Redirecting log output to (.+?)\s*$/m.exec(text)
       if (m) redirectedLogPath = m[1].trim()
     }
   }
-  const child = spawn(cmd, [...prefix, 'pair', await moonlightHost(hostId), '--pin', pin], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(cmd, [...prefix, 'pair', await moonlightHost(hostId), '--pin', pin], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true
+  })
   child.stdout?.on('data', onChunk)
   child.stderr?.on('data', onChunk)
   const exited = new Promise<number | null>((resolve) => {
@@ -584,17 +686,25 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
     child.on('error', () => resolve(-1))
   })
 
-  if (!auto) {
-    // 让 Moonlight 继续等待，由用户手动输入 PIN
+  const enterManual = (msg: string): { ok: false; manualPin: string; message: string } => {
     void exited.then((code) => {
       if (code === 0) pairedHosts.add(hostId)
       moonlightEvents.emit('paired', { hostId, ok: code === 0 })
     })
-    return { ok: false, manualPin: pin, message: `请在 Sunshine 网页的 PIN 页面输入 ${pin}` }
+    return { ok: false, manualPin: pin, message: msg }
   }
+
+  if (mode === 'manual') {
+    return enterManual(`请在 Sunshine 网页的 PIN 页面输入 ${pin}`)
+  }
+
+  const memberName = store.getSettings().memberName?.trim()
+  const clientName = memberName ? `${memberName}-${hostname()}` : `LabRemote-${hostname()}`
 
   let accepted = false
   let lastErr = ''
+  let fallbackToManual = false
+  let manualPrompt = ''
   const deadline = Date.now() + 25000
   let waitMs = 800
   while (Date.now() < deadline && child.exitCode === null) {
@@ -602,19 +712,70 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
     waitMs = 1200
     if (child.exitCode !== null) break
     try {
-      if (await submitPin(hostId, pin)) {
-        accepted = true
-        break
+      if (mode === 'direct') {
+        if (await submitPin(hostId, pin, clientName)) {
+          accepted = true
+          break
+        }
+      } else if (mode === 'shared') {
+        const res = await submitSharedHostPin(h, pin, clientName)
+        if (res.ok) {
+          accepted = true
+          break
+        }
+        if (res.unsupported || res.noCreds) {
+          lastErr = res.noCreds
+            ? '公用服务器尚未在本机保存 Sunshine 账号以开启免密自动配对；请让管理员在公用机初始化 Sunshine 账号，或点「配对这台电脑」手动提交 4 位 PIN'
+            : '公用服务器版本较旧（低于 v0.3.11），暂不支持共享免密自动配对；请升级公用机或手动提交 4 位 PIN'
+          if (allowManualFallback) {
+            fallbackToManual = true
+            manualPrompt = `公用服务器暂未开启免密自动配对，请把 4 位 PIN 发给管理员在 Sunshine 网页输入：${pin}`
+          }
+          break
+        }
+        if (res.error) {
+          lastErr = res.error
+          if (/鉴权失败|密码已失效|无法连接/.test(lastErr)) break
+        }
+      } else if (mode === 'mesh') {
+        const res = await submitMeshHostPin(h, pin, clientName)
+        if (res.ok) {
+          accepted = true
+          break
+        }
+        if (res.unsupported || res.noCreds) {
+          lastErr = res.noCreds
+            ? '远端电脑尚未在本机保存 Sunshine 账号；请在远端「本机 → Sunshine」一键初始化账号，或手动提交 4 位 PIN'
+            : '远端电脑版本较旧（低于 v0.3.11），暂不支持个人网免 SSH 自动配对；请在远端填写 Sunshine 账号或升级版本'
+          if (allowManualFallback) {
+            fallbackToManual = true
+            manualPrompt = `远端电脑暂未开启自动配对，请在 Sunshine 网页的 PIN 页面输入：${pin}`
+          }
+          break
+        }
+        if (res.error) {
+          lastErr = res.error
+          if (/鉴权失败|密码已失效|无法连接/.test(lastErr)) break
+        }
       }
     } catch (e) {
       lastErr = (e as Error).message
+      // SSH 隧道连不上时，若同属个人设备组则自动降级走 47995 HMAC 接口
+      if (mode === 'direct' && canMeshAutoPair(h) && !/账号或密码错误/.test(lastErr)) {
+        mode = 'mesh'
+        continue
+      }
       if (/账号或密码错误|无法连接/.test(lastErr)) break
     }
+  }
+
+  if (fallbackToManual && child.exitCode === null) {
+    return enterManual(manualPrompt || `请在 Sunshine 网页的 PIN 页面输入：${pin}`)
   }
   let killed = false
   const timer = setTimeout(() => {
     killed = true
-    child.kill()
+    stopProcess(child, flatpak)
   }, accepted ? 20000 : 3000)
   const code = await exited
   clearTimeout(timer)
@@ -633,7 +794,7 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
     }
   }
   const log = lines.slice(-10).join('\n')
-  if (/already paired|已经配对|已配对|已經配對/i.test(log)) {
+  if (/already paired|已经配对|已配对|已經配對|已配對/i.test(log)) {
     pairedHosts.add(hostId)
     return { ok: true, message: '已经配对过了' }
   }
@@ -647,7 +808,7 @@ export async function pair(hostId: string): Promise<{ ok: boolean; manualPin?: s
     return { ok: true, message: accepted ? '配对成功' : '已经配对过了' }
   }
   // 失败时清理残留挂起配对会话，避免下次再次触发 409
-  await clearPendingPairings(hostId).catch(() => {})
+  await clearForMode(mode)
   return {
     ok: false,
     message: lastErr || (accepted ? `Sunshine 已接受 PIN，但 Moonlight 未完成握手：\n${log}` : `配对失败：Sunshine 未收到有效配对请求或 PIN 未被接受\n${log}`)
