@@ -301,6 +301,11 @@ export interface Api {
     /** accept：确认是同一台，改用新指纹；fingerprint 是用户看到的那个新指纹 */
     answerKeyChange(hostId: string, fingerprint: string, accept: boolean): Promise<void>
     onKeyChanges(cb: (list: SharedKeyChange[]) => void): Unsubscribe
+    /** 已同步到本机配置但 EasyTier 尚未启动对应虚拟网卡的共享组 */
+    pendingMeshes(): Promise<SharedGroupInfo[]>
+    /** 一键拉起所有已同步但尚未运行的共享组 EasyTier 网卡并扫描公用机 */
+    applyMeshes(): Promise<{ message: string; cards: SharedHostCard[] }>
+    onPendingMeshes(cb: (list: SharedGroupInfo[]) => void): Unsubscribe
   }
   forward: {
     list(): Promise<ActiveForward[]>

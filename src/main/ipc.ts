@@ -411,6 +411,8 @@ export function registerIpc(): void {
     sharedMesh.answerKeyChange(hostId, fingerprint, accept)
     if (accept) ssh.dropShared(hostId)
   })
+  handle('shared:pendingMeshes', () => sharedMesh.refreshPendingSharedMeshes(false))
+  handle('shared:applyMeshes', () => sharedMesh.applyPendingSharedMeshes())
 
   // ---- 系统集成 ----
   handle('sys:openExternal', (_e, url: string) => {
@@ -433,6 +435,7 @@ export function registerIpc(): void {
   store.on('config-changed', () => broadcast('config:changed', store.getPublic()))
   store.on('settings-changed', () => broadcast('settings:changed', store.getSettings()))
   sharedMesh.sharedEvents.on('key-changes', () => broadcast('shared:keyChangesChanged', sharedMesh.pendingKeyChanges()))
+  sharedMesh.sharedEvents.on('pending-meshes', () => broadcast('shared:pendingMeshesChanged', sharedMesh.pendingSharedMeshes()))
   sync.syncEvents.on('status', (m: string) => broadcast('sync:status', m))
   peersync.peerEvents.on('status', (m: string) => broadcast('sync:status', m))
   installEvents.on('progress', (p) => broadcast('moonlight:installProgress', p))

@@ -10,7 +10,7 @@ import { ForwardsPanel } from './ForwardsPanel'
 import { SnippetsPanel } from './SnippetsPanel'
 import { SessionsPanel } from './SessionsPanel'
 import { DiscoveryBar } from './DiscoveryBar'
-import { KeyChangeBar } from './KeyChangeBar'
+import { KeyChangeBar, SharedMeshBar } from './KeyChangeBar'
 import { useMoonlightInstall } from './MoonlightInstall'
 import { hostFeatures, hostPort, hostStatus, statusText } from '../hostStatus'
 
@@ -140,6 +140,7 @@ export function HostView({ host }: { host: HostConfig }) {
           </button>
         </div>
       </div>
+      <SharedMeshBar host={host} />
       <KeyChangeBar host={host} />
       <DiscoveryBar host={host} />
       <div className="subnav">

@@ -48,3 +48,37 @@ export function KeyChangeBar({ host }: { host: HostConfig }) {
     </div>
   )
 }
+
+/** 后台同步到新增共享组，但本机 EasyTier 尚未拉起对应虚拟网卡时的快捷提示条 */
+export function SharedMeshBar({ host }: { host: HostConfig }) {
+  const { pendingSharedMeshes, refreshProbes } = useApp()
+  const { toast } = useUi()
+  if (!pendingSharedMeshes.length) return null
+  const affected = host.sharedGroupId ? pendingSharedMeshes.find((g) => g.id === host.sharedGroupId) : undefined
+  const names = (affected ? [affected] : pendingSharedMeshes).map((g) => g.name).join('、')
+  return (
+    <div className="disc-bar warn">
+      <Icon name="mesh" />
+      <div className="disc-text">
+        <b>
+          {affected
+            ? `尚未拉起共享组「${affected.name}」的跨网网卡，这台公用机会显示离线`
+            : `已同步到共享组「${names}」，本机尚未拉起对应共享网卡`}
+        </b>
+        <div className="muted small">
+          配置文件已自动准备好。点右侧按钮确认一次系统授权即可拉起共享网卡并立即连上组内公用机。
+        </div>
+      </div>
+      <AsyncButton
+        className="small primary"
+        onClick={async () => {
+          const res = await api.shared.applyMeshes()
+          toast(res.message, 'ok')
+          refreshProbes(true)
+        }}
+      >
+        <Icon name="mesh" size={13} /> 一键拉起共享网卡
+      </AsyncButton>
+    </div>
+  )
+}

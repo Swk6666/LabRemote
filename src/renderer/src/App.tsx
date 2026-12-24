@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedKeyChange, TransferJob } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedGroupInfo, SharedKeyChange, TransferJob } from '../../shared/types'
 import { isRealName, needsRealName, normalizeName } from '../../shared/real-name'
 import { api, errMsg, formatTime, setRealNameAsker } from './api'
 import { AppCtx, type AppState, type OpenTermOptions } from './context'
@@ -41,6 +41,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
   const [showTransfers, setShowTransfers] = useState(false)
   const [showConflicts, setShowConflicts] = useState(false)
   const [keyChanges, setKeyChanges] = useState<SharedKeyChange[]>([])
+  const [pendingSharedMeshes, setPendingSharedMeshes] = useState<SharedGroupInfo[]>([])
   const transfers = useMemo(() => Object.values(transferMap), [transferMap])
 
   // 传输队列：完成或出错时提示一下（任务在后台跑，用户可能已经切到别的页面）
@@ -101,6 +102,21 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     }
     const off = api.shared.onKeyChanges(update)
     void api.shared.keyChanges().then(update)
+    return off
+  }, [toast])
+
+  // 后台同步到新共享组但本机 EasyTier 还没拉起对应共享网卡时，展示顶部一键拉起提示条
+  const pendingMeshCount = useRef(0)
+  useEffect(() => {
+    const update = (list: SharedGroupInfo[]): void => {
+      if (list.length > pendingMeshCount.current) {
+        toast(`已同步到共享组「${list.map((g) => g.name).join('、')}」，点顶部按钮可一键拉起共享网卡`, 'ok')
+      }
+      pendingMeshCount.current = list.length
+      setPendingSharedMeshes(list)
+    }
+    const off = api.shared.onPendingMeshes(update)
+    void api.shared.pendingMeshes().then(update)
     return off
   }, [toast])
 
@@ -341,6 +357,7 @@ export function App({ initial }: { initial: { config: PublicConfig; settings: Lo
     transfers,
     openTransfers: () => setShowTransfers(true),
     keyChanges,
+    pendingSharedMeshes,
     openConflicts: () => setShowConflicts(true),
     selectedHostId,
     selectHost,

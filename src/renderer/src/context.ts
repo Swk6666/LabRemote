@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedKeyChange, TransferJob } from '../../shared/types'
+import type { ActiveForward, DiscoveryState, ForwardFailure, HostConfig, LocalSettings, ProbeResult, PublicConfig, SharedGroupInfo, SharedKeyChange, TransferJob } from '../../shared/types'
 
 export interface OpenTermOptions {
   hostId: string
@@ -31,6 +31,8 @@ export interface AppState {
   openTransfers: () => void
   /** 主机指纹和记录的不一样、等用户确认的公用机 */
   keyChanges: SharedKeyChange[]
+  /** 已同步到配置但本机 EasyTier 尚未拉起对应网卡的共享组 */
+  pendingSharedMeshes: SharedGroupInfo[]
   openConflicts: () => void
   selectedHostId: string | null
   selectHost: (id: string) => void

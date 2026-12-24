@@ -158,7 +158,10 @@ const api: Api = {
     disableServer: call('shared:disableServer'),
     keyChanges: call('shared:keyChanges'),
     answerKeyChange: call('shared:answerKeyChange'),
-    onKeyChanges: on('shared:keyChangesChanged')
+    onKeyChanges: on('shared:keyChangesChanged'),
+    pendingMeshes: call('shared:pendingMeshes'),
+    applyMeshes: call('shared:applyMeshes'),
+    onPendingMeshes: on('shared:pendingMeshesChanged')
   },
   forward: {
     list: call('forward:list'),

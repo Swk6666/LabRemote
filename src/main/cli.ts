@@ -1071,6 +1071,13 @@ async function main(): Promise<void> {
       else console.log(c.green(r.message))
       return
     }
+    if (sub === 'apply') {
+      if (!asJson) console.error(c.dim('正在拉起所有已同步的共享组 EasyTier 网卡...'))
+      const r = await rpc<{ message: string; cards: unknown[] }>(ctl, 'shared.applyMeshes', {}, 240_000)
+      if (asJson) console.log(JSON.stringify(r, null, 2))
+      else console.log(c.green(r.message))
+      return
+    }
     if (sub === 'scan') {
       const gid = positional[2]
       const r = await rpc<{ cards: { name: string; groupName: string; sharedIp: string; lanIp?: string; sshPort: number; sunshineBusy: boolean; alreadyAdopted?: boolean }[] }>(
@@ -1161,7 +1168,7 @@ async function main(): Promise<void> {
       }
       throw new Error('用法：labremote shared server on <共享口令> [...] | admin <管理员口令|clear> | off')
     }
-    throw new Error('用法：labremote shared <list|join|leave|scan|server>')
+    throw new Error('用法：labremote shared <list|join|leave|scan|apply|adopt|server>')
   }
 
   if (cmd === 'sync') {

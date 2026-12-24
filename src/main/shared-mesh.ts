@@ -21,7 +21,8 @@ import {
   deriveAdminId,
   deriveAdminVaultCredentials,
   deriveSharedGroup,
-  emitSetupProgress
+  emitSetupProgress,
+  syncEasyTierNetworks
 } from './mesh-setup'
 import { ensureMeshSyncServer, stopMeshSyncServer } from './mesh-sync'
 import {
@@ -439,6 +440,7 @@ export async function joinSharedGroup(opts: {
   }
 
   const { groupKey: _gk, ...pubGroup } = group
+  void refreshPendingSharedMeshes(false).catch(() => [])
   const message = cards.length
     ? `已加入共享组「${group.name}」，发现 ${cards.length} 台在线公用机（${cards.map((c) => c.name).join('、')}）`
     : `已加入共享组「${group.name}」（虚拟网段 10.126.${group.subnet}.0/24）。公用机开启共享服务后点击「扫描公用机」即可自动发现`
@@ -454,6 +456,7 @@ export async function leaveSharedGroup(groupId: string, removeHosts = false): Pr
   if (hasAnyMesh) {
     await applyEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false }).catch(() => {})
   }
+  void refreshPendingSharedMeshes(false).catch(() => [])
   return { message: `已退出共享组${existed ? `「${existed.name}」` : ''}${removeHosts ? '并清理其主机列表' : ''}` }
 }
 
@@ -673,14 +676,105 @@ export async function disableSharedServer(): Promise<{ device: LocalDevice; mess
   return { device: dev, message: prev ? `已关闭「${prev.groupName}」公用服务器模式` : '本机未开启公用服务器模式' }
 }
 
-// ---------- 后台维护：保持公用机只读广播在线 + 定期刷新已接入公用机的最新地址 ----------
+// ---------- 后台维护：保持公用机只读广播在线 + 定期刷新已接入公用机的最新地址 + 检测同步到的待拉起共享网卡 ----------
+
+let pendingMeshesCache: SharedGroupInfo[] = []
+let checkingPending = false
+
+function toPublicGroup(g: SharedGroupFull): SharedGroupInfo {
+  const { groupKey: _gk, ...pub } = g
+  return pub
+}
+
+/** 当前已同步到配置里、但本机 EasyTier 尚未运行的共享组列表 */
+export function pendingSharedMeshes(): SharedGroupInfo[] {
+  return [...pendingMeshesCache]
+}
+
+/**
+ * 检查是否有从其他设备同步下来的新共享组尚未在本机 EasyTier 中启动：
+ * - 若有缺失且本机已安装 EasyTier，先免提权把校验过的 shared-<id>.toml 落盘（下次开机也能自动拉起）；
+ * - 若列表有变化，推送给界面弹出「一键拉起共享网卡」提示条。
+ */
+export async function refreshPendingSharedMeshes(writeMissingConfigs = true): Promise<SharedGroupInfo[]> {
+  if (checkingPending) return pendingSharedMeshes()
+  checkingPending = true
+  try {
+    const groups = store.getSharedGroups()
+    let missing: SharedGroupInfo[] = []
+    if (groups.length) {
+      const et = await getEasyTierStatus(true).catch(() => null)
+      const runningIds = new Set((et?.sharedMeshes ?? []).filter((m) => m.running && m.ip).map((m) => m.groupId))
+      const rawMissing = groups.filter((g) => !runningIds.has(g.id))
+      if (rawMissing.length > 0 && writeMissingConfigs && et?.installed) {
+        await syncEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false }).catch(() => null)
+      }
+      missing = rawMissing.map(toPublicGroup)
+    }
+    const prevKey = pendingMeshesCache.map((g) => g.id).sort().join(',')
+    const nextKey = missing.map((g) => g.id).sort().join(',')
+    pendingMeshesCache = missing
+    if (prevKey !== nextKey) sharedEvents.emit('pending-meshes')
+    return pendingSharedMeshes()
+  } finally {
+    checkingPending = false
+  }
+}
+
+/** 一键拉起所有已同步但尚未运行的共享组 EasyTier 网卡，并立即扫描上线公用机 */
+export async function applyPendingSharedMeshes(): Promise<{ message: string; cards: SharedHostCard[] }> {
+  const groups = store.getSharedGroups()
+  if (!groups.length) {
+    pendingMeshesCache = []
+    sharedEvents.emit('pending-meshes')
+    return { message: '当前没有已加入的共享组', cards: [] }
+  }
+  const tun = await getProxyTunStatus().catch(() => null)
+  if (tun?.detected && tun.canAutoFix && !tun.compatible) {
+    emitSetupProgress({ phase: 'clash', message: '正在安全配置 Clash Verge TUN 共存…' })
+    await fixClashVergeTun()
+  }
+  emitSetupProgress({
+    phase: 'service',
+    message: `正在拉起共享组网络（${groups.map((g) => g.name).join('、')}）…`
+  })
+  await applyEasyTierNetworks({ includePersonal: !!store.getFull().groupKey, forceReconfigure: false })
+  clearEasyTierCache()
+  emitSetupProgress({ phase: 'sync', message: '共享网卡已启动，正在扫描在线公用服务器…' })
+  let cards: SharedHostCard[] = []
+  for (let i = 0; i < 5; i++) {
+    cards = await scanSharedGroups().catch(() => [])
+    if (cards.length > 0) break
+    await new Promise((r) => setTimeout(r, 900))
+  }
+  const stillMissing = await refreshPendingSharedMeshes(false).catch(() => [])
+  const message = stillMissing.length
+    ? `已重启 EasyTier，共享组（${stillMissing.map((g) => g.name).join('、')}）正在等待虚拟网卡上线…`
+    : `已拉起共享组网络（${groups.map((g) => g.name).join('、')}）${cards.length ? `，发现 ${cards.length} 台在线公用机` : ''}`
+  emitSetupProgress({ phase: 'done', message })
+  return { message, cards }
+}
 
 let sharedTimer: NodeJS.Timeout | null = null
+let onConfigChanged: (() => void) | null = null
+let lastSharedGroupSig = ''
 
 export function startSharedMeshLoop(): void {
   if (sharedTimer) return
+  lastSharedGroupSig = store.getSharedGroups().map((g) => g.id).sort().join(',')
+  onConfigChanged = () => {
+    const sig = store.getSharedGroups().map((g) => g.id).sort().join(',')
+    if (sig !== lastSharedGroupSig) {
+      lastSharedGroupSig = sig
+      void refreshPendingSharedMeshes(true).catch(() => [])
+    }
+  }
+  store.on('config-changed', onConfigChanged)
   void ensureSharedCardServer().catch(() => null)
   if (store.getSharedHostServer()?.adminVault) void ensureMeshSyncServer().catch(() => null)
+  setTimeout(() => {
+    void refreshPendingSharedMeshes(true).catch(() => [])
+  }, 4_000)
   // 启动后 12 秒做一次静默共享组扫描（刷新公用机 IP），之后每 2 分钟巡检一次
   setTimeout(() => {
     void ensureSharedCardServer().catch(() => null)
@@ -690,6 +784,7 @@ export function startSharedMeshLoop(): void {
   sharedTimer = setInterval(() => {
     void ensureSharedCardServer().catch(() => null)
     if (store.getSharedHostServer()?.adminVault) void ensureMeshSyncServer().catch(() => null)
+    void refreshPendingSharedMeshes(true).catch(() => [])
     if (store.getSharedGroups().length) void scanSharedGroups().catch(() => [])
   }, 120_000)
 }
@@ -697,5 +792,9 @@ export function startSharedMeshLoop(): void {
 export function stopSharedMeshLoop(): void {
   if (sharedTimer) clearInterval(sharedTimer)
   sharedTimer = null
+  if (onConfigChanged) {
+    store.off('config-changed', onConfigChanged)
+    onConfigChanged = null
+  }
   stopSharedCardServer()
 }

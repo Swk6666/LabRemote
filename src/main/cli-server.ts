@@ -403,6 +403,10 @@ async function dispatch(method: string, params: Record<string, unknown>): Promis
       return { cards }
     }
 
+    case 'shared.applyMeshes': {
+      return sharedMesh.applyPendingSharedMeshes()
+    }
+
     case 'shared.serverEnable': {
       return sharedMesh.enableSharedServer({
         groupName: typeof params.groupName === 'string' ? params.groupName : undefined,

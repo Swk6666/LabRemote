@@ -173,9 +173,23 @@ export function SharedGroupsCard({ device, onReload }: { device: LocalDevice; on
                       </div>
                       <div className="muted small">
                         组 ID <span className="mono">{g.id}</span>
-                        {mesh?.peers?.length ? ` · 共享网节点 ${mesh.peers.length} 台` : ' · 等待公用机上线'}
+                        {mesh?.peers?.length ? ` · 共享网节点 ${mesh.peers.length} 台` : mesh?.running ? ' · 等待公用机上线' : ' · 本机尚未拉起该共享网卡'}
                       </div>
                     </div>
+                    {!mesh?.running && (
+                      <AsyncButton
+                        className="small primary"
+                        onClick={async () => {
+                          const res = await api.shared.applyMeshes()
+                          toast(res.message, 'ok')
+                          setCards(res.cards)
+                          await onReload()
+                          refreshProbes(true)
+                        }}
+                      >
+                        <Icon name="mesh" size={13} /> 拉起共享网卡
+                      </AsyncButton>
+                    )}
                     <AsyncButton
                       className="small danger ghost"
                       onClick={async () => {
