@@ -357,7 +357,7 @@ export async function switchScreen(fKey: number, opts: { fromShortcut?: boolean 
       }, 700)
     } else {
       setSwitchNotice({ text: res.error || '切换屏幕失败', needsAccessibility: res.needsAccessibility })
-      if (opts.fromShortcut || res.needsAccessibility) {
+      if (wasPanel || opts.fromShortcut || res.needsAccessibility) {
         mode = 'panel'
         refresh(true)
       }

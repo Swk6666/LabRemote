@@ -467,8 +467,8 @@ export async function sendScreenSwitch(hostId: string, fKey: number, opts: { foc
       }`
       : ''
     const jxa = `
-      ObjC.import('CoreGraphics');${activateBlock}
-      const pid = ${pid};
+      ObjC.import('CoreGraphics');
+      const pid = ${pid};${activateBlock}
       const CTRL = 0x00040000 | 0x00000001;
       const ALT = 0x00080000 | 0x00000020;
       const SHIFT = 0x00020000 | 0x00000002;
