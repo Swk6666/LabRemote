@@ -307,6 +307,10 @@ export interface OverlayState {
   screen: string
   /** 本机屏幕的刷新率 */
   refresh: number
+  /** macOS 上是否已授予「辅助功能」权限（决定能否由 LabRemote 直接点击切屏或使用免 fn 快捷键） */
+  accessibility?: boolean
+  /** 最近一次切屏反馈（需要授权或切屏失败时在面板内提示） */
+  switchNotice?: { text: string; needsAccessibility?: boolean }
   stream?: {
     hostId: string
     hostName: string
@@ -318,7 +322,7 @@ export interface OverlayState {
     /** 这台电脑上实际用的显示模式（macOS 上的全屏是 borderless） */
     displayMode: MoonlightOptions['displayMode']
     quality?: StreamQuality
-    /** 那台电脑的几块屏幕各按哪个 F 键切过去（打开快捷键页时才去查，还没查过时没有） */
+    /** 那台电脑的几块屏幕各按哪个 F 键切过去（串流启动与打开面板时自动查询） */
     screens?: RemoteScreens
   }
   lock?: {
@@ -329,6 +333,13 @@ export interface OverlayState {
     /** 没问就结束时说明一下为什么（例如那台电脑自己锁上了） */
     detail?: string
   }
+}
+
+/** 通过悬浮球或快捷热键切换远程屏幕的结果 */
+export interface ScreenSwitchResult {
+  ok: boolean
+  needsAccessibility?: boolean
+  error?: string
 }
 
 /**

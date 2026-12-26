@@ -1,4 +1,5 @@
 // 调用本机安装的 Moonlight 客户端：串流、自动配对、列出应用
+import { systemPreferences } from 'electron'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { open, type FileHandle } from 'node:fs/promises'
@@ -7,7 +8,7 @@ import { homedir, hostname } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { StringDecoder } from 'node:string_decoder'
 import type { Readable } from 'node:stream'
-import type { MoonlightOptions, MoonlightStatus, StreamPatch } from '../shared/types'
+import type { MoonlightOptions, MoonlightStatus, ScreenSwitchResult, StreamPatch } from '../shared/types'
 import { store } from './store'
 import { clearPendingPairings, closeSunshineApp, submitPin } from './sunshine'
 import { canSharedAutoPair, clearSharedHostPendingPairings, submitSharedHostPin } from './shared-mesh'
@@ -390,6 +391,174 @@ export function sessionPhase(hostId: string): 'running' | 'restarting' | undefin
   const s = sessions.get(hostId)
   if (!s) return undefined
   return s.stopping === 'restart' ? 'restarting' : 'running'
+}
+
+/** 当前正在串流的 Moonlight 进程 PID（Flatpak 版会解析出沙盒内的 moonlight 进程） */
+export function activeStreamPid(hostId: string): number | undefined {
+  const s = sessions.get(hostId)
+  if (!s || s.stopping || s.child.exitCode !== null || s.child.signalCode !== null) return undefined
+  if (s.flatpak && s.child.pid) return sandboxedMoonlight(s.child.pid)[0] ?? s.child.pid
+  return s.child.pid
+}
+
+/** macOS 虚拟键码（kVK_F1 ~ kVK_F13） */
+const MAC_F_KEYCODES: Record<number, number> = {
+  1: 122,
+  2: 120,
+  3: 99,
+  4: 118,
+  5: 96,
+  6: 97,
+  7: 98,
+  8: 100,
+  9: 101,
+  10: 109,
+  11: 103,
+  12: 111,
+  13: 105
+}
+
+/** Windows 硬件扫描码（F1 ~ F13，配合 VK_F1~F13 确保 SDL2 正确映射到 SDL_SCANCODE_F*） */
+const WIN_F_SCANCODES: Record<number, number> = {
+  1: 0x3b,
+  2: 0x3c,
+  3: 0x3d,
+  4: 0x3e,
+  5: 0x3f,
+  6: 0x40,
+  7: 0x41,
+  8: 0x42,
+  9: 0x43,
+  10: 0x44,
+  11: 0x57,
+  12: 0x58,
+  13: 0x64
+}
+
+/**
+ * 直接向运行中的 Moonlight 发送 Sunshine 切屏组合键（Ctrl+Alt+Shift+F1~F13）：
+ * - Sunshine 要求先依次收到 Ctrl/Alt/Shift 按下事件（更新 shortcutFlags），再收到 F1~F13 按下，才会触发 switch_display。
+ * - macOS：走 CoreGraphics CGEventPostToPid 直接投递到 Moonlight 进程，彻底绕过 fn 键与系统 ⌃F1~F8 快捷键冲突，
+ *   并在结束时按当前物理按键状态恢复修饰键，防止卡键。
+ * - Windows：聚焦 Moonlight 窗口后通过 user32 keybd_event 同时传入 VK 与硬件扫描码发送。
+ * - Linux：X11 下通过 xdotool 发送；纯 Wayland 提示直接按快捷键。
+ */
+export async function sendScreenSwitch(hostId: string, fKey: number, opts: { focus?: boolean } = {}): Promise<ScreenSwitchResult> {
+  if (!Number.isInteger(fKey) || fKey < 1 || fKey > 13) return { ok: false, error: '无效的屏幕编号' }
+  const pid = activeStreamPid(hostId)
+  if (!pid) return { ok: false, error: '当前没有运行中的远程桌面' }
+
+  if (process.platform === 'darwin') {
+    if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+      return {
+        ok: false,
+        needsAccessibility: true,
+        error: '需要授予 LabRemote「辅助功能」权限，才能直接点击切换或按 ⌃⌥⇧+1/2 切换屏幕'
+      }
+    }
+    const fCode = MAC_F_KEYCODES[fKey]
+    const activateBlock = opts.focus
+      ? `
+      ObjC.import('AppKit');
+      const targetApp = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+      if (targetApp && !targetApp.isNil()) {
+        targetApp.activateWithOptions(3);
+        delay(0.08);
+      }`
+      : ''
+    const jxa = `
+      ObjC.import('CoreGraphics');${activateBlock}
+      const pid = ${pid};
+      const CTRL = 0x00040000 | 0x00000001;
+      const ALT = 0x00080000 | 0x00000020;
+      const SHIFT = 0x00020000 | 0x00000002;
+      const MODS = CTRL | ALT | SHIFT;
+      const FN = 0x00800000;
+      function postFlags(code, flags) {
+        const e = $.CGEventCreateKeyboardEvent(null, code, flags !== 0);
+        $.CGEventSetType(e, 12);
+        $.CGEventSetFlags(e, flags);
+        $.CGEventPostToPid(pid, e);
+      }
+      function postKey(code, down, flags) {
+        const e = $.CGEventCreateKeyboardEvent(null, code, down);
+        $.CGEventSetFlags(e, flags);
+        $.CGEventPostToPid(pid, e);
+      }
+      postFlags(59, CTRL);
+      delay(0.015);
+      postFlags(58, CTRL | ALT);
+      delay(0.015);
+      postFlags(56, MODS);
+      delay(0.02);
+      postKey(${fCode}, true, MODS | FN);
+      delay(0.035);
+      postKey(${fCode}, false, MODS | FN);
+      delay(0.02);
+      const phys = Number($.CGEventSourceFlagsState(1));
+      let cur = MODS;
+      if (!(phys & 0x00020000)) { cur &= ~SHIFT; postFlags(56, cur); delay(0.012); }
+      if (!(phys & 0x00080000)) { cur &= ~ALT; postFlags(58, cur); delay(0.012); }
+      if (!(phys & 0x00040000)) { cur &= ~CTRL; postFlags(59, cur); }
+      'OK';
+    `
+    const r = await run('osascript', ['-l', 'JavaScript', '-e', jxa], 8000)
+    if (r.code !== 0) return { ok: false, error: `发送切屏指令失败：${r.out.trim().slice(-160) || '请确认已授予辅助功能权限'}` }
+    return { ok: true }
+  }
+
+  if (process.platform === 'win32') {
+    const vk = 0x70 + (fKey - 1)
+    const scan = WIN_F_SCANCODES[fKey]
+    const ps = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class LRKey {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+}
+"@
+$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
+  [LRKey]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+  Start-Sleep -Milliseconds 60
+}
+[LRKey]::keybd_event(0xA2, 0x1D, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 15
+[LRKey]::keybd_event(0xA4, 0x38, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 15
+[LRKey]::keybd_event(0xA0, 0x2A, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 20
+[LRKey]::keybd_event(${vk}, ${scan}, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 35
+[LRKey]::keybd_event(${vk}, ${scan}, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 20
+if (([LRKey]::GetAsyncKeyState(0xA0) -band 0x8000) -eq 0) { [LRKey]::keybd_event(0xA0, 0x2A, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 12 }
+if (([LRKey]::GetAsyncKeyState(0xA4) -band 0x8000) -eq 0) { [LRKey]::keybd_event(0xA4, 0x38, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 12 }
+if (([LRKey]::GetAsyncKeyState(0xA2) -band 0x8000) -eq 0) { [LRKey]::keybd_event(0xA2, 0x1D, 2, [UIntPtr]::Zero) }
+`
+    const encoded = Buffer.from(ps, 'utf16le').toString('base64')
+    const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], 8000)
+    if (r.code !== 0) return { ok: false, error: `发送切屏指令失败：${r.out.trim().slice(-160) || `返回 ${r.code}`}` }
+    return { ok: true }
+  }
+
+  // Linux：X11 下尝试通过 xdotool 发送；纯 Wayland 不允许跨应用模拟按键
+  if (!process.env['DISPLAY']) {
+    return { ok: false, error: `Wayland 下不支持点击模拟切屏，请直接按 Ctrl+Alt+Shift+F${fKey} 切换` }
+  }
+  const xdotool = await which('xdotool')
+  if (!xdotool) {
+    return { ok: false, error: `点击切屏需要安装 xdotool，也可以直接按 Ctrl+Alt+Shift+F${fKey} 切换` }
+  }
+  const winRes = await run(xdotool, ['search', '--pid', String(pid)], 3000)
+  const wid = winRes.out.split(/\r?\n/).map((l) => l.trim()).find((l) => /^\d+$/.test(l))
+  if (wid && opts.focus) {
+    await run(xdotool, ['windowactivate', '--sync', wid], 3000)
+    await sleep(60)
+  }
+  const keyArgs = ['keydown', 'Control_L', 'keydown', 'Alt_L', 'keydown', 'Shift_L', 'sleep', '0.03', 'key', `F${fKey}`, 'sleep', '0.03', 'keyup', 'Shift_L', 'keyup', 'Alt_L', 'keyup', 'Control_L']
+  const r = await run(xdotool, keyArgs, 5000)
+  if (r.code !== 0) return { ok: false, error: `发送切屏指令失败，请直接按 Ctrl+Alt+Shift+F${fKey} 切换` }
+  return { ok: true }
 }
 
 /**

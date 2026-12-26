@@ -4,7 +4,7 @@
 // - macOS：先挂载校验 dmg 并解出 .app 到暂存目录，确认完整后再退出旧进程、原子替换并清除隔离属性后重启
 // - Windows：NSIS 安装版静默覆盖安装到原目录（失败时回退交互式向导）；便携版退出后替换自身并重启
 // - Linux：.deb 通过 pkexec apt-get install 覆盖后重启；AppImage 退出后原子替换并重启
-import { app, net, shell } from 'electron'
+import { app, shell } from 'electron'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -12,11 +12,13 @@ import { promises as fs, constants as fsc, existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { UpdateInstallMode, UpdateReleaseInfo, UpdateState } from '../shared/types'
+import { extractGitHubReleaseTag, fetchWithFallback } from './github'
 import { store } from './store'
 
 export const updaterEvents = new EventEmitter()
 
 const DEFAULT_REPO = 'Swk6666/LabRemote'
+const CHECK_TIMEOUT_MS = 15_000
 const IDLE_TIMEOUT_MS = 60_000
 const STARTUP_CHECK_DELAY_MS = 8_000
 const PERIODIC_CHECK_MS = 6 * 60 * 60 * 1000
@@ -195,36 +197,50 @@ export function pickUpdateAsset(assets: RawReleaseAsset[], mode: UpdateInstallMo
   return null
 }
 
-// ---------- GitHub Release 拉取（含限流 HTML 回退） ----------
+// ---------- GitHub Release 拉取（含限流与网络故障 HTML 回退） ----------
 
 async function fetchLatestRelease(): Promise<RawRelease> {
   const api = releaseApiUrl()
+  const ua = `LabRemote/${app.getVersion()}`
+  let apiErr: Error | null = null
   try {
-    const res = await net.fetch(api, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': `LabRemote/${app.getVersion()}` } })
+    const res = await fetchWithFallback(api, {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': ua },
+      timeoutMs: CHECK_TIMEOUT_MS
+    })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const rel = (await res.json()) as RawRelease
     if (!rel?.tag_name) throw new Error('发布信息缺少版本号')
     return rel
   } catch (e) {
-    if (process.env['LABREMOTE_UPDATE_API']) throw new Error(`检查更新失败：${(e as Error).message}`)
-    try {
-      return await fetchReleaseFromHtml()
-    } catch {
-      throw new Error(`检查更新失败：${(e as Error).message}`)
-    }
+    apiErr = e instanceof Error ? e : new Error(String(e))
+    if (process.env['LABREMOTE_UPDATE_API']) throw new Error(`检查更新失败：${apiErr.message}`)
+  }
+  try {
+    return await fetchReleaseFromHtml()
+  } catch (htmlErr) {
+    const detail = htmlErr instanceof Error ? htmlErr.message : String(htmlErr)
+    const msg = apiErr?.message && apiErr.message !== detail ? `${apiErr.message}；页面回退也失败（${detail}）` : apiErr?.message || detail
+    throw new Error(`检查更新失败：${msg}`)
   }
 }
 
 async function fetchReleaseFromHtml(): Promise<RawRelease> {
   const slug = repoSlug()
-  const page = await net.fetch(`https://github.com/${slug}/releases/latest`, { headers: { 'User-Agent': `LabRemote/${app.getVersion()}` } })
+  const ua = `LabRemote/${app.getVersion()}`
+  const page = await fetchWithFallback(`https://github.com/${slug}/releases/latest`, {
+    headers: { 'User-Agent': ua, Accept: 'text/html,application/xhtml+xml' },
+    timeoutMs: CHECK_TIMEOUT_MS
+  })
   if (!page.ok) throw new Error(`HTTP ${page.status}`)
-  const tagPart = page.url.split('/releases/tag/')[1] ?? ''
-  const tag = decodeURIComponent(tagPart.split(/[?#]/)[0] ?? '')
-  if (!tag) throw new Error('未能解析最新版本标签')
+  const pageHtml = await page.text()
+  const parsed = extractGitHubReleaseTag(page.url, pageHtml, slug)
+  if (!parsed?.tag) throw new Error('未能解析最新版本标签')
+  const tag = parsed.tag
 
-  const expanded = await net.fetch(`https://github.com/${slug}/releases/expanded_assets/${encodeURIComponent(tag)}`, {
-    headers: { 'User-Agent': `LabRemote/${app.getVersion()}` }
+  const expanded = await fetchWithFallback(`https://github.com/${slug}/releases/expanded_assets/${encodeURIComponent(tag)}`, {
+    headers: { 'User-Agent': ua, Accept: 'text/html' },
+    timeoutMs: CHECK_TIMEOUT_MS
   })
   if (!expanded.ok) throw new Error(`HTTP ${expanded.status}`)
   const html = await expanded.text()
@@ -256,6 +272,7 @@ let state: UpdateState = {
 }
 let latestAssetDigest: string | undefined
 let checkPromise: Promise<UpdateState> | null = null
+let checkIsSilent = false
 let activeAbort: AbortController | null = null
 let activeWorkDir: string | null = null
 let restartingForUpdate = false
@@ -335,23 +352,39 @@ export function stopUpdater(): void {
   }
 }
 
-/** 检查更新；silent=true 时（自动检查）遇到网络错误不打扰用户 */
+/** 检查更新；silent=true 时（自动检查）遇到网络错误不打扰用户；静默检查进行中若用户手动点击则立即升级为前台检查 */
 export function checkForUpdates(opts: { silent?: boolean } = {}): Promise<UpdateState> {
   if (state.phase === 'downloading' || state.phase === 'verifying' || state.phase === 'installing' || state.phase === 'restarting') {
     return Promise.resolve(state)
   }
-  if (checkPromise) return checkPromise
-  checkPromise = doCheck(!!opts.silent).finally(() => {
+  const silent = !!opts.silent
+  if (checkPromise) {
+    if (!silent && checkIsSilent) {
+      checkIsSilent = false
+      emitState({
+        phase: 'checking',
+        currentVersion: app.getVersion(),
+        installMode: state.installMode,
+        release: state.release,
+        checkedAt: state.checkedAt,
+        message: '正在检查最新版本…'
+      })
+    }
+    return checkPromise
+  }
+  checkIsSilent = silent
+  checkPromise = doCheck().finally(() => {
     checkPromise = null
+    checkIsSilent = false
   })
   return checkPromise
 }
 
-async function doCheck(silent: boolean): Promise<UpdateState> {
+async function doCheck(): Promise<UpdateState> {
   const mode = await detectInstallMode()
   const currentVersion = app.getVersion()
   const prevState = state
-  if (!silent) {
+  if (!checkIsSilent) {
     emitState({
       phase: 'checking',
       currentVersion,
@@ -401,7 +434,7 @@ async function doCheck(silent: boolean): Promise<UpdateState> {
       message: `发现新版本 v${version}`
     })
   } catch (e) {
-    if (silent) {
+    if (checkIsSilent) {
       // 自动检查失败时静默保持原状态（若之前尚未检查过，保持 idle）
       return prevState.phase === 'idle' ? patchState({ currentVersion, installMode: mode }) : prevState
     }
@@ -428,7 +461,11 @@ async function downloadFile(url: string, dest: string, expectedSize: number, ac:
   let lastReportAt = Date.now()
   let lastReportBytes = 0
   try {
-    const res = await net.fetch(url, { headers: { 'User-Agent': `LabRemote/${app.getVersion()}` }, signal: ac.signal })
+    const res = await fetchWithFallback(url, {
+      headers: { 'User-Agent': `LabRemote/${app.getVersion()}` },
+      signal: ac.signal,
+      timeoutMs: IDLE_TIMEOUT_MS
+    })
     if (!res.ok || !res.body) throw new Error(`下载失败（HTTP ${res.status}）`)
     if (res.url && !isAllowedDownloadUrl(res.url)) throw new Error(`不安全的重定向地址：${res.url}`)
     total = Number(res.headers.get('content-length')) || total
@@ -614,6 +651,7 @@ sleep 0.3
 mkdir -p "$(dirname "$TARGET")"
 if [ -e "$TARGET" ]; then
   if ! mv "$TARGET" "$BACKUP"; then
+    open "$TARGET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
     exit 1
   fi
@@ -622,6 +660,7 @@ if ! mv "$STAGED" "$TARGET"; then
   if [ -e "$BACKUP" ] && [ ! -e "$TARGET" ]; then
     mv "$BACKUP" "$TARGET"
   fi
+  open "$TARGET" >/dev/null 2>&1 || true
   rm -rf "$WORK"
   exit 1
 fi

@@ -95,12 +95,30 @@ export function forgetScreens(hostId: string): void {
   generation.set(hostId, (generation.get(hostId) ?? 0) + 1)
 }
 
-/** 查那台电脑的屏幕（同时只查一次）；结果记下来，cachedScreens 能拿到 */
-export function loadScreens(hostId: string): Promise<RemoteScreens> {
+/** 刚刚通过悬浮球/热键切到的 F 键：在 Windows 或 Linux 尚未重读日志前立即标出「正在看」 */
+export function markCurrentScreen(hostId: string, fKey: number): void {
+  const cur = results.get(hostId)
+  if (!cur) return
+  const hasMatch = cur.value.screens.some((s) => s.keys.length === 1 && s.keys[0] === fKey)
+  if (!hasMatch) return
+  results.set(hostId, {
+    at: cur.at,
+    value: {
+      ...cur.value,
+      screens: cur.value.screens.map((s) => ({
+        ...s,
+        current: s.keys.length === 1 && s.keys[0] === fKey ? true : undefined
+      }))
+    }
+  })
+}
+
+/** 查那台电脑的屏幕（同时只查一次）；结果记下来，cachedScreens 能拿到。force=true 跳过节流缓存 */
+export function loadScreens(hostId: string, force = false): Promise<RemoteScreens> {
   const os = osOf(hostId)
   const cur = results.get(hostId)
   // Windows 的屏幕清单只在 Sunshine 启动时记一次，也看不出正在传哪块：一次连接查一次就够了
-  if (cur && (os !== 'linux' || Date.now() - cur.at < FRESH_MS)) return Promise.resolve(cur.value)
+  if (cur && (os !== 'linux' || (!force && Date.now() - cur.at < FRESH_MS))) return Promise.resolve(cur.value)
   const running = inflight.get(hostId)
   if (running) return running
   const gen = generation.get(hostId) ?? 0

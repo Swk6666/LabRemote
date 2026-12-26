@@ -168,7 +168,13 @@ function Panel({ s, stream }: { s: OverlayState; stream: Stream }) {
           快捷键
         </button>
       </div>
-      <div className="body">{tab === 'video' ? <VideoTab s={s} stream={stream} mac={mac} full={full} windowed={windowed} /> : <KeysTab mac={mac} os={stream.hostOs} screens={stream.screens} />}</div>
+      <div className="body">
+        {tab === 'video' ? (
+          <VideoTab s={s} stream={stream} mac={mac} full={full} windowed={windowed} />
+        ) : (
+          <KeysTab s={s} mac={mac} os={stream.hostOs} screens={stream.screens} />
+        )}
+      </div>
       <div className="ft">
         <button className="danger" onClick={() => void api.disconnect()}>
           断开远程桌面
@@ -267,8 +273,38 @@ function Quality({ q }: { q: StreamQuality }) {
   )
 }
 
+function AccessibilityHint({ s, mac }: { s: OverlayState; mac: boolean }) {
+  const needsAcc = (mac && s.accessibility === false) || !!s.switchNotice?.needsAccessibility
+  if (needsAcc) {
+    return (
+      <div className="switch-alert">
+        <div className="switch-alert-text">
+          {s.switchNotice?.text || 'Mac 需授予 LabRemote「辅助功能」权限，即可点击切屏或按 ⌃⌥⇧+1/2、⌃⌥⇧+` 直接切屏（免按 fn+F 键）。'}
+        </div>
+        <button className="switch-alert-btn" onClick={() => void api.requestAccessibility()}>
+          开启辅助功能权限
+        </button>
+      </div>
+    )
+  }
+  if (s.switchNotice) {
+    return (
+      <div className="switch-alert error">
+        <div className="switch-alert-text">{s.switchNotice.text}</div>
+      </div>
+    )
+  }
+  return null
+}
+
+function hasMultiScreens(screens?: RemoteScreens): boolean {
+  return !!screens && screens.status === 'ok' && screens.screens.length > 1
+}
+
 function VideoTab({ s, stream, mac, full, windowed }: { s: OverlayState; stream: Stream; mac: boolean; full: boolean; windowed: boolean }) {
   const set = (p: StreamPatch): void => void api.apply(p)
+  const easyKeys = mac || s.platform === 'win32'
+  const showScreens = hasMultiScreens(stream.screens)
 
   const res: { value: string; label: string; sub: string }[] = [{ value: s.screen, label: '本机屏幕', sub: fmtRes(s.screen) }]
   for (const [v, name] of RESOLUTIONS) if (v !== s.screen) res.push({ value: v, label: fmtRes(v), sub: name })
@@ -281,6 +317,34 @@ function VideoTab({ s, stream, mac, full, windowed }: { s: OverlayState; stream:
 
   return (
     <>
+      {showScreens && stream.screens && (
+        <div className="sec">
+          <div className="sec-label">切换屏幕（点一下即时切换，不断线）</div>
+          <div className="chips two">
+            {stream.screens.screens.flatMap((r, idx) =>
+              r.keys.length === 1 ? (
+                <button
+                  key={`${r.keys[0]}-${r.label}`}
+                  className={`chip${r.current ? ' on' : ''}`}
+                  title={r.detail}
+                  onClick={() => void api.switchScreen(r.keys[0])}
+                >
+                  {r.label}
+                  <small>{easyKeys && idx < 9 ? `${mac ? '⌃⌥⇧' : 'Ctrl+Alt+Shift+'}${idx + 1} · F${r.keys[0]}` : `F${r.keys[0]}`}</small>
+                </button>
+              ) : (
+                r.keys.map((k) => (
+                  <button key={`k-${k}-${r.label}`} className="chip" title={r.detail || r.label} onClick={() => void api.switchScreen(k)}>
+                    屏幕 {k}
+                    <small>F{k}</small>
+                  </button>
+                ))
+              )
+            )}
+          </div>
+          <AccessibilityHint s={s} mac={mac} />
+        </div>
+      )}
       <div className="sec">
         <div className="sec-label">分辨率</div>
         <div className="chips three">
@@ -386,36 +450,65 @@ function Combo({ keys, mac, os }: { keys: Key[][]; mac: boolean; os: HostOS }) {
 
 const MODS: Key[] = ['ctrl', 'alt', 'shift']
 
-/** 切换那台电脑的屏幕：Sunshine 的快捷键，同样三个键加 F 几（每块屏幕按哪个 F 键由主进程查出来） */
-function ScreensSec({ screens, mac, os }: { screens?: RemoteScreens; mac: boolean; os: HostOS }) {
+/** 切换那台电脑的屏幕：支持点击直接切换、免 fn 数字热键（⌃⌥⇧+1~9 / ⌃⌥⇧+`）以及 Sunshine 原生 F 键 */
+function ScreensSec({ s, screens, mac, os }: { s: OverlayState; screens?: RemoteScreens; mac: boolean; os: HostOS }) {
+  const easyKeys = mac || s.platform === 'win32'
   return (
     <div className="sec">
       <div className="sec-label">
-        切换屏幕：按住 <Combo keys={[MODS]} mac={mac} os={os} /> 再按
+        切换屏幕：点击，或按住 <Combo keys={[MODS]} mac={mac} os={os} /> 再按{easyKeys ? '数字 / `' : ' F 键'}
       </div>
       {screens ? (
-        <div className="keys">
-          {screens.screens.map((r) => (
-            <div className="key-row" key={`${r.keys.join()}${r.label}`}>
-              <Combo keys={r.keys.map((k) => [`F${k}`])} mac={mac} os={os} />
-              <span className="what">
-                {r.label}
-                {r.current && <span className="now">正在看</span>}
-                {r.detail && <small>{r.detail}</small>}
-              </span>
-            </div>
-          ))}
+        <div className="screen-list">
+          {screens.screens.map((r, idx) =>
+            r.keys.length === 1 ? (
+              <button
+                type="button"
+                className={`screen-btn${r.current ? ' on' : ''}`}
+                key={`${r.keys.join()}${r.label}`}
+                onClick={() => void api.switchScreen(r.keys[0])}
+              >
+                <span className="screen-key">
+                  <kbd>{easyKeys && idx < 9 ? String(idx + 1) : `F${r.keys[0]}`}</kbd>
+                </span>
+                <span className="what">
+                  <span className="screen-name">
+                    {r.label}
+                    {r.current && <span className="now">正在看</span>}
+                  </span>
+                  <small>{[r.detail, easyKeys && idx < 9 ? `对应 F${r.keys[0]}` : ''].filter(Boolean).join(' · ') || `按 F${r.keys[0]}`}</small>
+                </span>
+              </button>
+            ) : (
+              <div className="screen-multi" key={`${r.keys.join()}${r.label}`}>
+                <div className="screen-multi-keys">
+                  {r.keys.map((k) => (
+                    <button type="button" key={k} className="key-chip" onClick={() => void api.switchScreen(k)}>
+                      F{k}
+                    </button>
+                  ))}
+                </div>
+                <span className="what">
+                  <span className="screen-name">{r.label}</span>
+                  {r.detail && <small>{r.detail}</small>}
+                </span>
+              </div>
+            )
+          )}
         </div>
       ) : (
         <p className="note tight">正在看那台电脑接了哪些屏幕…</p>
       )}
+      <AccessibilityHint s={s} mac={mac} />
       {screens?.note && <p className="note tight">{screens.note}</p>}
-      {mac && <p className="note tight">Mac 上还要按住 fn（不想按 fn：系统设置 → 键盘 → 键盘快捷键 → 功能键）</p>}
+      {mac && s.accessibility !== false && (
+        <p className="note tight">按 ⌃⌥⇧+` 可在多屏间快速轮换；若想直接按系统 F 键，需按住 fn（或在系统设置 → 键盘里打开标准功能键）。</p>
+      )}
     </div>
   )
 }
 
-function KeysTab({ mac, os, screens }: { mac: boolean; os: HostOS; screens?: RemoteScreens }) {
+function KeysTab({ s, mac, os, screens }: { s: OverlayState; mac: boolean; os: HostOS; screens?: RemoteScreens }) {
   // 每次打开都重新查：在 Moonlight 里切了屏幕，「正在看」要跟着变
   useEffect(() => {
     void api.screens()
@@ -424,7 +517,7 @@ function KeysTab({ mac, os, screens }: { mac: boolean; os: HostOS; screens?: Rem
   return (
     <>
       {/* 放在最前面：这一段因电脑而异，放在 Moonlight 的快捷键后面要滚动才看得到 */}
-      <ScreensSec screens={screens} mac={mac} os={os} />
+      <ScreensSec s={s} screens={screens} mac={mac} os={os} />
       <div className="sec">
         {/* Moonlight 的快捷键都是同样三个键加一个字母：三个键写在标题里，下面每行只写字母 */}
         <div className="sec-label">

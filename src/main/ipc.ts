@@ -302,6 +302,8 @@ export function registerIpc(): void {
   handle('overlay:apply', (_e, patch: StreamPatch) => overlay.apply(pickStreamPatch(patch)))
   handle('overlay:disconnect', () => overlay.disconnect())
   handle('overlay:screens', () => overlay.refreshScreens())
+  handle('overlay:switchScreen', (_e, fKey: number) => overlay.switchScreen(Number(fKey)))
+  handle('overlay:requestAccessibility', () => overlay.requestAccessibility())
   handle('overlay:answerLock', (_e, yes: boolean) => overlay.answerLock(!!yes))
 
   // ---- 网络 ----

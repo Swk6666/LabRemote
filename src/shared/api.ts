@@ -24,6 +24,7 @@ import type {
   ProbeResult,
   PublicConfig,
   RemoteText,
+  ScreenSwitchResult,
   SftpEntry,
   SharedGroupInfo,
   SharedHostCard,
@@ -354,8 +355,12 @@ export interface Api {
     /** 换分辨率 / 帧率 / 全屏（自动重新连接） */
     apply(patch: StreamPatch): Promise<void>
     disconnect(): Promise<void>
-    /** 打开快捷键页时看一下那台电脑的屏幕（各按哪个 F 键切过去），结果随状态推过来 */
+    /** 打开面板/快捷键页时看一下那台电脑的屏幕（各按哪个 F 键切过去），结果随状态推过来 */
     screens(): Promise<void>
+    /** 直接切到指定 F 键（1~13）对应的远程屏幕 */
+    switchScreen(fKey: number): Promise<ScreenSwitchResult>
+    /** macOS：引导用户前往「系统设置 → 隐私与安全性 → 辅助功能」授权 */
+    requestAccessibility(): Promise<boolean>
     /** 断开后问的「要不要锁屏」 */
     answerLock(yes: boolean): Promise<void>
   }

@@ -1,13 +1,13 @@
 // 远程桌面悬浮球：串流时浮在屏幕边上（可以拖动），点开能换分辨率 / 帧率、切换全屏和窗口、看快捷键；
 // 远程桌面断开后问一句要不要锁定那台电脑的屏幕（每次都问）
-import { app, BrowserWindow, screen, type Display, type Rectangle } from 'electron'
+import { app, BrowserWindow, globalShortcut, screen, shell, systemPreferences, type Display, type Rectangle } from 'electron'
 import { join } from 'node:path'
-import type { OverlayState, StreamPatch } from '../shared/types'
+import type { OverlayState, ScreenSwitchResult, StreamPatch } from '../shared/types'
 import { store } from './store'
 import * as moon from './moonlight'
 import { keepUnlocked, lockScreen, lockState, type LockState } from './lockscreen'
 import * as quality from './quality'
-import { cachedScreens, forgetScreens, loadScreens } from './screens'
+import { cachedScreens, forgetScreens, loadScreens, markCurrentScreen } from './screens'
 
 /** 窗口大小：悬浮球本身 46px，四周留出阴影的位置 */
 const BALL = 60
@@ -31,6 +31,13 @@ const lockQueue: string[] = []
 const checking = new Map<string, number>()
 let checkSeq = 0
 let dragOrigin: Rectangle | null = null
+let switchNotice: OverlayState['switchNotice']
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+/** 上一次通过悬浮球或热键切到的 F 键（用于 ` 键轮换切屏） */
+const lastSwitchedKey = new Map<string, number>()
+/** 串流期间由本模块注册的全局切屏快捷键 */
+const registeredShortcuts = new Set<string>()
+let switching = false
 
 const ballEnabled = (): boolean => store.getSettings().streamBall !== false
 
@@ -78,9 +85,40 @@ function nativeSize(d: Display): string {
   return `${even(d.size.width * d.scaleFactor)}x${even(d.size.height * d.scaleFactor)}`
 }
 
+function hasAccessibility(): boolean {
+  return process.platform !== 'darwin' || systemPreferences.isTrustedAccessibilityClient(false)
+}
+
+function setSwitchNotice(next?: OverlayState['switchNotice']): void {
+  if (noticeTimer) {
+    clearTimeout(noticeTimer)
+    noticeTimer = null
+  }
+  switchNotice = next
+  if (next && !next.needsAccessibility) {
+    noticeTimer = setTimeout(() => {
+      if (switchNotice === next) {
+        switchNotice = undefined
+        push()
+      }
+    }, 6000)
+  }
+  push()
+}
+
 function buildState(): OverlayState {
   const d = currentDisplay()
-  const st: OverlayState = { mode, side: ballPos().side, platform: process.platform, screen: nativeSize(d), refresh: Math.round(d.displayFrequency || 60) }
+  const accessibility = hasAccessibility()
+  if (accessibility && switchNotice?.needsAccessibility) switchNotice = undefined
+  const st: OverlayState = {
+    mode,
+    side: ballPos().side,
+    platform: process.platform,
+    screen: nativeSize(d),
+    refresh: Math.round(d.displayFrequency || 60),
+    accessibility,
+    ...(switchNotice ? { switchNotice } : {})
+  }
   if (streamHost) {
     try {
       const h = store.getHost(streamHost)
@@ -214,6 +252,7 @@ export function setPanel(open: boolean): void {
   if (open === (mode === 'panel')) return
   mode = open ? 'panel' : 'ball'
   dragOrigin = null
+  if (open) refreshScreens(false)
   refresh(open)
   if (!open) releaseFocus()
 }
@@ -251,13 +290,138 @@ export function apply(patch: StreamPatch): void {
   push()
 }
 
-/** 打开快捷键页时：看一下那台电脑有哪些屏幕、现在传的是哪块，查到了推给面板 */
-export function refreshScreens(): void {
+/** 打开面板/快捷键页时：看一下那台电脑有哪些屏幕、现在传的是哪块，查到了推给面板 */
+export function refreshScreens(force = false): void {
   const host = streamHost
   if (!host) return
-  void loadScreens(host).then(() => {
+  void loadScreens(host, force).then(() => {
     if (streamHost === host) push()
   })
+}
+
+/** 根据第 N 块屏幕（1 开始）解析对应的 Sunshine F 键；未查到时按顺序回退到 F1~F9 */
+function screenKeyAt(hostId: string, slot: number): number {
+  const list = cachedScreens(hostId)?.screens
+  const row = list?.[slot - 1]
+  if (row?.keys.length) return row.keys[0]
+  return slot
+}
+
+/** 计算轮换切屏（⌃⌥⇧ + `）时的下一块屏幕 F 键 */
+function nextCycleScreenKey(hostId: string): number {
+  const sc = cachedScreens(hostId)
+  // 优先只在独立物理屏幕之间轮换（忽略「整个桌面」拼接项）；如果只有 1 项则退回全部项
+  const singleKeys = (sc?.screens ?? []).filter((r) => r.keys.length === 1 && !/^整个桌面/.test(r.label)).map((r) => r.keys[0])
+  const allKeys = (sc?.screens ?? []).flatMap((r) => r.keys)
+  const candidates = singleKeys.length >= 2 ? singleKeys : allKeys.length >= 2 ? allKeys : [1, 2]
+  const curFromLog = sc?.screens.find((r) => r.current && r.keys.length === 1)?.keys[0]
+  const cur = curFromLog ?? lastSwitchedKey.get(hostId)
+  const idx = cur !== undefined ? candidates.indexOf(cur) : -1
+  return candidates[(idx + 1) % candidates.length]
+}
+
+/** 直接切换到指定 F 键（1~13）对应的远程屏幕 */
+export async function switchScreen(fKey: number, opts: { fromShortcut?: boolean } = {}): Promise<ScreenSwitchResult> {
+  const host = streamHost
+  if (!host) return { ok: false, error: '当前没有运行中的远程桌面' }
+  if (switching) return { ok: true }
+  switching = true
+  try {
+    const wasPanel = mode === 'panel'
+    // macOS 未授权辅助功能时直接展开面板并提示一键授权，不再先收起又弹回
+    if (process.platform === 'darwin' && !hasAccessibility()) {
+      const res: ScreenSwitchResult = {
+        ok: false,
+        needsAccessibility: true,
+        error: '需要授予 LabRemote「辅助功能」权限，才能直接点击切屏或按 ⌃⌥⇧+1/2 切换屏幕'
+      }
+      setSwitchNotice({ text: res.error!, needsAccessibility: true })
+      if (!wasPanel) {
+        mode = 'panel'
+        refresh(true)
+      }
+      return res
+    }
+    if (wasPanel) {
+      setPanel(false)
+      await sleep(60)
+    }
+    const res = await moon.sendScreenSwitch(host, fKey, { focus: wasPanel || !opts.fromShortcut })
+    if (res.ok) {
+      lastSwitchedKey.set(host, fKey)
+      markCurrentScreen(host, fKey)
+      setSwitchNotice(undefined)
+      // 给 Sunshine 一点时间把新屏幕写入日志，再刷新「正在看」标记
+      setTimeout(() => {
+        if (streamHost === host) refreshScreens(true)
+      }, 700)
+    } else {
+      setSwitchNotice({ text: res.error || '切换屏幕失败', needsAccessibility: res.needsAccessibility })
+      if (opts.fromShortcut || res.needsAccessibility) {
+        mode = 'panel'
+        refresh(true)
+      }
+    }
+    return res
+  } finally {
+    switching = false
+  }
+}
+
+/** macOS：请求并打开「系统设置 → 隐私与安全性 → 辅助功能」 */
+export async function requestAccessibility(): Promise<boolean> {
+  if (process.platform !== 'darwin') return true
+  const ok = systemPreferences.isTrustedAccessibilityClient(true)
+  if (!ok) {
+    await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility').catch(() => {})
+  }
+  push()
+  return ok
+}
+
+/** 串流期间注册免 fn、无系统冲突的全局切屏快捷键（⌃⌥⇧+1~9 与 ⌃⌥⇧+`），断开立即注销 */
+function syncStreamShortcuts(): void {
+  const want = !!streamHost && !lock && (process.platform === 'darwin' || process.platform === 'win32')
+  if (!want) {
+    unregisterStreamShortcuts()
+    return
+  }
+  if (registeredShortcuts.size > 0) return
+  for (let slot = 1; slot <= 9; slot++) {
+    const accel = `Control+Alt+Shift+${slot}`
+    try {
+      if (globalShortcut.register(accel, () => {
+        if (!streamHost) return
+        void switchScreen(screenKeyAt(streamHost, slot), { fromShortcut: true })
+      })) {
+        registeredShortcuts.add(accel)
+      }
+    } catch {
+      /* 已被其他软件占用时忽略 */
+    }
+  }
+  const cycleAccel = 'Control+Alt+Shift+`'
+  try {
+    if (globalShortcut.register(cycleAccel, () => {
+      if (!streamHost) return
+      void switchScreen(nextCycleScreenKey(streamHost), { fromShortcut: true })
+    })) {
+      registeredShortcuts.add(cycleAccel)
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function unregisterStreamShortcuts(): void {
+  for (const accel of registeredShortcuts) {
+    try {
+      globalShortcut.unregister(accel)
+    } catch {
+      /* ignore */
+    }
+  }
+  registeredShortcuts.clear()
 }
 
 export function disconnect(): void {
@@ -279,6 +443,7 @@ function askLock(hostId: string): void {
     return
   }
   lock = { hostId, hostName: name, phase: 'ask' }
+  syncStreamShortcuts()
 }
 
 function finishLock(cur: OverlayState['lock']): void {
@@ -287,6 +452,7 @@ function finishLock(cur: OverlayState['lock']): void {
   const next = lockQueue.shift()
   if (next) askLock(next)
   mode = 'ball'
+  syncStreamShortcuts()
   refresh(!!lock)
 }
 
@@ -400,18 +566,25 @@ function onSession(hostId: string): void {
   }
   if (streamHost !== hostId) {
     streamHost = hostId
+    switchNotice = undefined
     if (mode === 'panel') mode = 'ball'
   }
+  // 串流开始时提前后台查一次屏幕清单，按 ⌃⌥⇧+1/2 或点开悬浮球时立刻可用
+  refreshScreens(false)
+  syncStreamShortcuts()
   refresh(false)
 }
 
 function onEnded(e: moon.StreamEnded): void {
   // 下次连上时屏幕可能换了
   forgetScreens(e.hostId)
+  lastSwitchedKey.delete(e.hostId)
   if (streamHost === e.hostId) {
     streamHost = moon.activeStreams().find((h) => h !== e.hostId) ?? null
+    switchNotice = undefined
     if (mode === 'panel') mode = 'ball'
   }
+  syncStreamShortcuts()
   // 一开始就连不上 / 没配对的，不用问锁屏；自己断开的、在 Moonlight 里退出的、用着用着断掉的都问（已经锁上了就不问）。
   // 先登记这次检查（同步完成），下面的 refresh 就只把窗口藏起来、不关掉
   if (!e.neverConnected) void afterDisconnect(e.hostId)
@@ -419,6 +592,7 @@ function onEnded(e: moon.StreamEnded): void {
 }
 
 export function initOverlay(): void {
+  app.on('will-quit', unregisterStreamShortcuts)
   moon.moonlightEvents.on('session', (e: { hostId: string; phase: 'running' | 'restarting' }) => {
     if (e.phase === 'running') onSession(e.hostId)
     else push()

@@ -336,6 +336,7 @@ function AboutTab({ onCloseSettings }: { onCloseSettings: () => void }) {
   const [info, setInfo] = useState<{ version: string; platform: string; dataDir: string } | null>(null)
   useEffect(() => void api.sys.info().then(setInfo), [])
   const busy = isUpdateBusy(updateState?.phase)
+  const checking = updateState?.phase === 'checking'
   const pct = updatePercent(updateState)
   const rel = updateState?.release
   const statusLabel = (() => {
@@ -371,15 +372,17 @@ function AboutTab({ onCloseSettings }: { onCloseSettings: () => void }) {
         <div className="row" style={{ flexWrap: 'wrap' }}>
           <AsyncButton
             className={rel ? undefined : 'primary'}
-            disabled={busy || updateState?.phase === 'checking'}
+            disabled={busy || checking}
             onClick={async () => {
               const st = await api.updater.check()
               if (st.phase === 'up-to-date') toast(`当前已是最新版本（v${st.currentVersion}）`, 'ok')
               else if (st.phase === 'available' && st.release) toast(`发现新版本 v${st.release.version}`, 'ok')
-              else if (st.phase === 'error' && st.error) toast(st.error, 'error')
+              else if (st.phase === 'error') toast(st.error || '检查更新失败，请检查网络或代理后重试', 'error')
+              else if (isUpdateBusy(st.phase)) toast(st.message || '正在更新中…')
+              else toast('检查更新未返回结果，请检查网络后重试', 'error')
             }}
           >
-            <Icon name="refresh" size={14} /> 检查更新
+            <Icon name="refresh" size={14} /> {checking ? '检查中…' : '检查更新'}
           </AsyncButton>
           {rel && (
             <button

@@ -12,6 +12,7 @@ import https from 'node:https'
 import { Client } from 'ssh2'
 import { net, powerMonitor, shell } from 'electron'
 import { DEFAULT_MOONLIGHT, DEFAULT_SUNSHINE, newId, type HostConfig, type HostOS, type LocalDevice, type RouteKind, type SunshineInstallProgress } from '../shared/types'
+import { extractGitHubReleaseTag, fetchWithFallback } from './github'
 import { store, type SshKeyFull } from './store'
 import { generateKey } from './keys'
 import { exec, fingerprintOf, sshEvents } from './ssh'
@@ -815,11 +816,11 @@ export function pickSunshineAsset(
 async function fetchSunshineAssets(): Promise<SunshineReleaseAsset[]> {
   // 优先走 GitHub Release HTML 重定向 + expanded_assets，绕开共享代理 IP 下的 GitHub API 60 次/小时限流
   try {
-    const page = await net.fetch(SUNSHINE_RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
-    const mUrl = /github\.com\/([^/]+\/[^/]+)\/releases\/tag\/([^/?#]+)/.exec(page.url)
-    if (mUrl) {
-      const [, repo, rawTag] = mUrl
-      const exp = await net.fetch(`https://github.com/${repo}/releases/expanded_assets/${rawTag}`, {
+    const page = await fetchWithFallback(SUNSHINE_RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
+    const parsed = page.ok ? extractGitHubReleaseTag(page.url, await page.text()) : null
+    if (parsed) {
+      const { repo, tag } = parsed
+      const exp = await fetchWithFallback(`https://github.com/${repo}/releases/expanded_assets/${encodeURIComponent(tag)}`, {
         headers: { 'User-Agent': 'LabRemote' }
       })
       if (exp.ok) {
@@ -841,7 +842,7 @@ async function fetchSunshineAssets(): Promise<SunshineReleaseAsset[]> {
   } catch {
     /* 失败时回退 GitHub API */
   }
-  const res = await net.fetch(SUNSHINE_RELEASE_API, {
+  const res = await fetchWithFallback(SUNSHINE_RELEASE_API, {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' }
   })
   if (!res.ok) throw new Error(`获取 Sunshine 最新版本失败（HTTP ${res.status}）`)

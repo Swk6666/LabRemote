@@ -199,6 +199,8 @@ const api: Api = {
     apply: call('overlay:apply'),
     disconnect: call('overlay:disconnect'),
     screens: call('overlay:screens'),
+    switchScreen: call('overlay:switchScreen'),
+    requestAccessibility: call('overlay:requestAccessibility'),
     answerLock: call('overlay:answerLock')
   },
   net: {

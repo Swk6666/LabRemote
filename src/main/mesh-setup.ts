@@ -13,6 +13,7 @@ import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { net } from 'electron'
 import type { LocalEasyTierStatus, MeshSetupProgress } from '../shared/types'
+import { extractGitHubReleaseTag, fetchWithFallback } from './github'
 import { store, type AdminVaultConfig, type SharedGroupFull } from './store'
 import { clearEasyTierCache, fixClashVergeTun, getEasyTierStatus, getProxyTunStatus } from './network-helper'
 import {
@@ -304,10 +305,11 @@ function run(cmd: string, args: string[], timeoutMs = 120_000): Promise<{ code: 
 async function latestAssets(): Promise<ReleaseAsset[]> {
   // 优先通过 HTML 重定向 + expanded_assets 获取，绕开共享代理 IP 下的 GitHub API 60 次/小时限流
   try {
-    const page = await net.fetch(RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
-    const tag = decodeURIComponent(page.url.split('/tag/')[1] ?? '')
+    const page = await fetchWithFallback(RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
+    const parsed = page.ok ? extractGitHubReleaseTag(page.url, await page.text(), 'EasyTier/EasyTier') : null
+    const tag = parsed?.tag ?? ''
     if (tag) {
-      const res = await net.fetch(`https://github.com/EasyTier/EasyTier/releases/expanded_assets/${encodeURIComponent(tag)}`, {
+      const res = await fetchWithFallback(`https://github.com/EasyTier/EasyTier/releases/expanded_assets/${encodeURIComponent(tag)}`, {
         headers: { 'User-Agent': 'LabRemote' }
       })
       if (res.ok) {
@@ -325,7 +327,7 @@ async function latestAssets(): Promise<ReleaseAsset[]> {
   } catch {
     /* 失败时回退 GitHub API */
   }
-  const res = await net.fetch(RELEASE_API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' } })
+  const res = await fetchWithFallback(RELEASE_API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' } })
   if (!res.ok) throw new Error(`获取 EasyTier 最新版本失败（HTTP ${res.status}）`)
   const rel = (await res.json()) as { assets?: ReleaseAsset[] }
   if (rel.assets?.length) return rel.assets

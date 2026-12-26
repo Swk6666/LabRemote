@@ -8,6 +8,7 @@ import { join, dirname } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { net, shell } from 'electron'
 import type { MoonlightInstallProgress } from '../shared/types'
+import { extractGitHubReleaseTag, fetchWithFallback } from './github'
 import { store } from './store'
 import { findMoonlight } from './moonlight'
 
@@ -72,7 +73,7 @@ function progress(p: MoonlightInstallProgress): void {
 async function latestAssets(): Promise<ReleaseAsset[]> {
   const api = process.env.LABREMOTE_MOONLIGHT_RELEASE_API || RELEASE_API
   try {
-    const res = await net.fetch(api, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' } })
+    const res = await fetchWithFallback(api, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'LabRemote' } })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const rel = (await res.json()) as { assets?: ReleaseAsset[] }
     if (rel.assets?.length) return rel.assets
@@ -89,10 +90,12 @@ async function latestAssets(): Promise<ReleaseAsset[]> {
 }
 
 async function assetsFromPage(): Promise<ReleaseAsset[]> {
-  const page = await net.fetch(RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
-  const tag = decodeURIComponent(page.url.split('/tag/')[1] ?? '')
+  const page = await fetchWithFallback(RELEASE_PAGE, { headers: { 'User-Agent': 'LabRemote' } })
+  if (!page.ok) throw new Error(`HTTP ${page.status}`)
+  const parsed = extractGitHubReleaseTag(page.url, await page.text(), 'moonlight-stream/moonlight-qt')
+  const tag = parsed?.tag ?? ''
   if (!tag) throw new Error('找不到最新版本')
-  const res = await net.fetch(`https://github.com/moonlight-stream/moonlight-qt/releases/expanded_assets/${encodeURIComponent(tag)}`, {
+  const res = await fetchWithFallback(`https://github.com/moonlight-stream/moonlight-qt/releases/expanded_assets/${encodeURIComponent(tag)}`, {
     headers: { 'User-Agent': 'LabRemote' }
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)

@@ -140,7 +140,14 @@ export function UpdateModal({ onClose }: { onClose: () => void }) {
             </AsyncButton>
           )
         ) : (
-          <AsyncButton className="primary" onClick={() => api.updater.check()}>
+          <AsyncButton
+            className="primary"
+            onClick={async () => {
+              const next = await api.updater.check()
+              if (next.phase === 'up-to-date') toast(`当前已是最新版本（v${next.currentVersion}）`, 'ok')
+              else if (next.phase === 'error') toast(next.error || '检查更新失败，请检查网络或代理后重试', 'error')
+            }}
+          >
             <Icon name="refresh" size={14} /> 重新检查
           </AsyncButton>
         )}
