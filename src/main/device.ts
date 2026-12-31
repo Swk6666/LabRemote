@@ -1193,7 +1193,12 @@ export async function share(opts: ShareOptions): Promise<LocalDevice> {
       ...DEFAULT_SUNSHINE,
       ...(old?.sunshine ?? {}),
       ...(sunUser && sunPass ? { username: sunUser, password: sunPass } : {}),
-      restartCmd: old?.sunshine.restartCmd && old.sunshine.restartCmd !== DEFAULT_SUNSHINE.restartCmd ? old.sunshine.restartCmd : restartCmdFor(os)
+      restartCmd:
+        old?.sunshine.restartCmd &&
+        old.sunshine.restartCmd !== DEFAULT_SUNSHINE.restartCmd &&
+        old.sunshine.restartCmd !== 'systemctl --user restart sunshine'
+          ? old.sunshine.restartCmd
+          : restartCmdFor(os)
     },
     forwards: old?.forwards ?? [],
     snippets: old?.snippets ?? [],

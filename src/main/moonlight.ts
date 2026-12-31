@@ -993,8 +993,16 @@ export async function restartSunshine(hostId: string): Promise<string> {
     return '已重启 Sunshine'
   }
   if (h.os === 'macos' && !h.sunshine.restartCmd?.trim()) throw new Error('macOS 上请在那台电脑上重启 Sunshine')
-  const cmd = h.sunshine.restartCmd?.trim() || 'systemctl --user restart sunshine'
-  const r = await execScript(hostId, `${cmd}\necho "exit=$?"\n`, { timeoutMs: 20000 })
+  const rawCmd = h.sunshine.restartCmd?.trim()
+  const linuxDefault =
+    'XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user restart app-dev.lizardbyte.app.Sunshine.service 2>/dev/null || XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user restart sunshine'
+  const cmd =
+    !rawCmd ||
+    rawCmd === 'systemctl --user restart sunshine' ||
+    rawCmd === 'systemctl --user restart app-dev.lizardbyte.app.Sunshine.service || systemctl --user restart sunshine'
+      ? linuxDefault
+      : rawCmd
+  const r = await execScript(hostId, `${cmd}\necho "exit=$?"\n`, { timeoutMs: 25000 })
   if (!/exit=0/.test(r.stdout)) throw new Error(`重启失败：${(r.stderr || r.stdout).trim()}`)
   return '已重启 Sunshine'
 }

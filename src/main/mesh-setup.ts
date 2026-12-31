@@ -456,6 +456,62 @@ WantedBy=multi-user.target
   return unitLocal
 }
 
+/**
+ * Linux 专用：为 easytier.service 生成内核路由层绕过代理 TUN（如 Clash Meta table 2022）的配置脚本。
+ * 原理：使用独立系统用户 easytier 运行 easytier-core（保留 CAP_NET_ADMIN/RAW/BIND_SERVICE），
+ * 并通过 ip rule pref 3900 uidrange <uid>-<uid> lookup main 让其在 connect() 选路阶段即直走物理网卡，
+ * 彻底避免 bind_device 误绑到 198.18.0.1（Meta）及 TUN 吞掉 DIRECT UDP 打洞包的问题；
+ * 若系统未安装 setfacl 则自动跳过，确保不破坏原有安装流程。
+ */
+export function linuxEasyTierBypassScript(corePath: string, cfgOrDir: string): string {
+  return `if command -v setfacl >/dev/null 2>&1 && command -v useradd >/dev/null 2>&1; then
+  if ! id -u easytier >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin easytier
+  fi
+  cat <<'LABREMOTE_ET_BYPASS_EOF' > /usr/local/sbin/easytier-bypass-tun.sh
+#!/bin/sh
+set -e
+ET_UID=$(id -u easytier)
+if ! ip -4 rule show | grep -q "uidrange \${ET_UID}-\${ET_UID} lookup main"; then
+  ip -4 rule add pref 3900 uidrange "\${ET_UID}-\${ET_UID}" lookup main
+fi
+if ! ip -6 rule show | grep -q "uidrange \${ET_UID}-\${ET_UID} lookup main"; then
+  ip -6 rule add pref 3900 uidrange "\${ET_UID}-\${ET_UID}" lookup main
+fi
+grant_traverse() {
+  p="$1"
+  while [ -n "$p" ] && [ "$p" != "/" ] && [ "$p" != "/home" ] && [ "$p" != "/usr" ] && [ "$p" != "/opt" ] && [ "$p" != "/var" ] && [ "$p" != "/etc" ]; do
+    [ -d "$p" ] && setfacl -m u:easytier:x "$p" 2>/dev/null || true
+    p="$(dirname "$p")"
+  done
+}
+CORE_PATH=${shQuote(corePath)}
+CFG_PATH=${shQuote(cfgOrDir)}
+grant_traverse "$(dirname "$CORE_PATH")"
+grant_traverse "$(dirname "$CFG_PATH")"
+[ -f "$CORE_PATH" ] && setfacl -m u:easytier:rx "$CORE_PATH" 2>/dev/null || true
+if [ -d "$CFG_PATH" ]; then
+  setfacl -m u:easytier:rx "$CFG_PATH" 2>/dev/null || true
+  for f in "$CFG_PATH"/*.toml; do
+    [ -f "$f" ] && setfacl -m u:easytier:r "$f" 2>/dev/null || true
+  done
+elif [ -f "$CFG_PATH" ]; then
+  setfacl -m u:easytier:r "$CFG_PATH" 2>/dev/null || true
+fi
+LABREMOTE_ET_BYPASS_EOF
+  chmod 755 /usr/local/sbin/easytier-bypass-tun.sh
+  mkdir -p /etc/systemd/system/easytier.service.d
+  cat <<'LABREMOTE_ET_DROPIN_EOF' > /etc/systemd/system/easytier.service.d/10-bypass-tun.conf
+[Service]
+ExecStartPre=+/usr/local/sbin/easytier-bypass-tun.sh
+User=easytier
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+LABREMOTE_ET_DROPIN_EOF
+  /usr/local/sbin/easytier-bypass-tun.sh
+fi`
+}
+
 export function windowsEasyTierServiceSnippet(corePath: string, cfgOrDir: string, useConfigDir = false): string {
   const argFlag = useConfigDir ? '--config-dir' : '-c'
   return `  $taskName = 'LabRemote-EasyTier'
@@ -714,6 +770,7 @@ export async function installAndStartService(corePath: string, cfgOrDir: string,
     const script = `set -e
 cp ${shQuote(unitLocal)} ${unitSys}
 chmod 644 ${unitSys}
+${linuxEasyTierBypassScript(corePath, cfgOrDir)}
 systemctl daemon-reload
 systemctl enable easytier
 systemctl restart easytier

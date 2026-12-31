@@ -42,6 +42,7 @@ import {
   emitSetupProgress,
   installAndStartService,
   isLocalEasyTierGroupMatched,
+  linuxEasyTierBypassScript,
   personalConfigPath,
   prepareEasyTier,
   syncEasyTierNetworks,
@@ -285,6 +286,7 @@ async function doSetupAll(opts: OneClickSetupOptions): Promise<OneClickSetupResu
           lines.push(
             `cp ${shQ(unitLocal)} /etc/systemd/system/easytier.service`,
             'chmod 644 /etc/systemd/system/easytier.service',
+            linuxEasyTierBypassScript(etPrep.core, etPrep.cfgPath),
             'systemctl daemon-reload',
             'systemctl enable easytier',
             'systemctl restart easytier'

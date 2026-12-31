@@ -967,7 +967,7 @@ export const DEFAULT_MOONLIGHT: MoonlightOptions = {
 export const DEFAULT_SUNSHINE: SunshineOptions = {
   webPort: 47990,
   username: '',
-  restartCmd: 'systemctl --user restart sunshine'
+  restartCmd: 'systemctl --user restart app-dev.lizardbyte.app.Sunshine.service || systemctl --user restart sunshine'
 }
 
 export function newId(): string {

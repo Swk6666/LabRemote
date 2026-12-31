@@ -9,17 +9,21 @@ import { join } from 'node:path'
 import type { HostOS, LocalEasyTierStatus, LocalProxyTunStatus, LocalTailscaleStatus, SharedMeshStatus, TailscalePeerInfo } from '../shared/types'
 import { tcpProbe } from './tcp'
 
-/** EasyTier 国内公共中继与国内 STUN 直连 IP：在系统路由表层直接绕过代理 TUN，避免额外延迟与 UDP 打洞端口被随机化 */
+/** EasyTier 国内公共中继 IP：在系统路由表层绕过代理 TUN，避免中转链路多绕一层。
+ * 注意：不要把 STUN 服务器 IP 放进 route-exclude-address，否则 STUN 走物理网卡测出端口 A、
+ * 而发给对端公网 IP 的打洞包经 TUN 映射成端口 B（A ≠ B）会直接破坏 P2P 打洞；
+ * 应让 STUN 与打洞包走同一条 TUN DIRECT 路径，并配合 endpoint-independent-nat: true 保持端口一致。 */
 export const EASYTIER_EXCLUDE_CIDRS = [
   '47.103.35.100/32',
   '183.230.36.171/32',
   '101.251.179.30/32',
-  '47.97.161.109/32',
-  '111.206.174.3/32',
-  '106.13.248.6/32'
+  '47.97.161.109/32'
 ] as const
 
-/** 代理 TUN 模式必须排除的网段：私网段 + Tailscale + 教育网 IPv6 + EasyTier 引导/STUN 节点 */
+/** 旧版曾错误排除的国内 STUN IP：会导致 EasyTier STUN 与打洞包走不同出口而端口不一致，修复时主动清理 */
+export const DEPRECATED_STUN_EXCLUDE_CIDRS = ['111.206.174.3/32', '106.13.248.6/32'] as const
+
+/** 代理 TUN 模式必须排除的网段：私网段 + Tailscale + 教育网 IPv6 + EasyTier 引导节点 */
 export const REQUIRED_EXCLUDE_CIDRS = [
   '10.0.0.0/8',
   '172.16.0.0/12',
@@ -102,10 +106,11 @@ export function clashTunSnippet(os: HostOS = currentOs()): string {
   const cidrs = REQUIRED_EXCLUDE_CIDRS.map((c) => `    - ${c}`).join('\n')
   const fips = REQUIRED_FAKE_IP_FILTERS.map((f) => `    - "${f}"`).join('\n')
   const rules = tailscaleUdpRules(os).map((r) => `  - ${r}`).join('\n')
-  return `# 1. 保持 TUN 常开，排除内网与跨网虚拟网段（strict-route: false）
+  return `# 1. 保持 TUN 常开，开启 Full-Cone (EIN) 打洞并排除内网与跨网虚拟网段（strict-route: false）
 tun:
   enable: true
   strict-route: false
+  endpoint-independent-nat: true
   route-exclude-address:
 ${cidrs}
 
@@ -698,26 +703,45 @@ export function hasStrictRouteEnabled(yamlText: string): boolean {
   return !!m && /^\s+strict-route:\s*true\b/m.test(m[1])
 }
 
-/** 纯函数：安全给 Clash config.yaml / Merge.yaml 的 tun 段补齐 route-exclude-address（保留全部已有条目） */
-export function patchTunExcludeYaml(text: string, opts: { disableStrictRoute?: boolean; defaultTunBlock?: string } = {}): string {
+export function hasEndpointIndependentNat(yamlText: string): boolean {
+  const m = /^tun:\r?\n((?:[ \t]+.*\r?\n?)*)/m.exec(yamlText)
+  return !!m && /^\s+endpoint-independent-nat:\s*true\b/m.test(m[1])
+}
+
+/** 纯函数：安全给 Clash config.yaml / Merge.yaml 的 tun 段补齐 route-exclude-address 与 endpoint-independent-nat（保留用户自定义条目，清理会导致打洞失败的旧 STUN /32 排除） */
+export function patchTunExcludeYaml(
+  text: string,
+  opts: { disableStrictRoute?: boolean; enableEin?: boolean; defaultTunBlock?: string } = {}
+): string {
   const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const enableEin = opts.enableEin !== false
   const lines = text.split(/\r?\n/)
   const tunIdx = lines.findIndex((l) => /^tun:\s*(#.*)?$/.test(l))
 
   if (tunIdx < 0) {
     const cidrs = REQUIRED_EXCLUDE_CIDRS.map((c) => `  - ${c}`).join(eol)
-    const block = opts.defaultTunBlock ?? `tun:${eol}  route-exclude-address:${eol}${cidrs}`
+    const einLine = enableEin ? `  endpoint-independent-nat: true${eol}` : ''
+    const block = opts.defaultTunBlock ?? `tun:${eol}${einLine}  route-exclude-address:${eol}${cidrs}`
     const trimmed = text.replace(/\s+$/, '')
     return (trimmed ? trimmed + eol + eol : '') + block + eol
   }
 
-  // 找到 tun 块的结束行
-  let tunEnd = lines.length
-  for (let i = tunIdx + 1; i < lines.length; i++) {
-    const l = lines[i]
-    if (!l.trim() || /^\s*#/.test(l)) continue
-    if (l.length - l.trimStart().length === 0) {
-      tunEnd = i
+  // 计算 tun 块范围及缩进的辅助函数
+  const findTunEnd = (): number => {
+    for (let i = tunIdx + 1; i < lines.length; i++) {
+      const l = lines[i]
+      if (!l.trim() || /^\s*#/.test(l)) continue
+      if (l.length - l.trimStart().length === 0) return i
+    }
+    return lines.length
+  }
+
+  let tunEnd = findTunEnd()
+  let keyIndent = '  '
+  for (let i = tunIdx + 1; i < tunEnd; i++) {
+    const m = /^(\s+)[a-zA-Z0-9_-]+:/.exec(lines[i])
+    if (m) {
+      keyIndent = m[1]
       break
     }
   }
@@ -731,59 +755,82 @@ export function patchTunExcludeYaml(text: string, opts: { disableStrictRoute?: b
     }
   }
 
-  const existing = new Set(extractTunExcludeCidrs(text).map((x) => x.toLowerCase()))
-  const missing = REQUIRED_EXCLUDE_CIDRS.filter((c) => !existing.has(c.toLowerCase()))
-  if (!missing.length) return lines.join(eol)
+  // 开启 endpoint-independent-nat: true（让 TUN 下 EasyTier STUN 与 UDP 打洞复用同一出口端口）
+  if (enableEin) {
+    let einFound = false
+    for (let i = tunIdx + 1; i < tunEnd; i++) {
+      if (/^\s+endpoint-independent-nat:\s*/.test(lines[i])) {
+        einFound = true
+        if (/^\s+endpoint-independent-nat:\s*false\b/.test(lines[i])) {
+          lines[i] = lines[i].replace(/false\b/, 'true')
+        }
+        break
+      }
+    }
+    if (!einFound) {
+      lines.splice(tunIdx + 1, 0, `${keyIndent}endpoint-independent-nat: true`)
+      tunEnd = findTunEnd()
+    }
+  }
 
-  // 找到 tun 块内已有的 route-exclude-address
+  const deprecatedSet = new Set(DEPRECATED_STUN_EXCLUDE_CIDRS.map((x) => x.toLowerCase()))
+
+  // 找到 tun 块内已有的 route-exclude-address，移除旧 STUN /32 并补齐必需网段
   let keyIdx = -1
-  let keyIndent = '  '
-  let itemIndent = '  '
+  let itemIndent = keyIndent
   for (let i = tunIdx + 1; i < tunEnd; i++) {
     const m = /^(\s+)route-exclude-address:\s*(.*)$/.exec(lines[i])
     if (m) {
       keyIdx = i
       keyIndent = m[1]
+      itemIndent = keyIndent
       const inline = m[2].replace(/#.*$/, '').trim()
-      // 行内数组写法（例如 [] 或 [10.0.0.0/8]）改为多行列表
       if (inline.startsWith('[') && inline.endsWith(']')) {
         const curItems = inline
           .slice(1, -1)
           .split(',')
           .map((x) => x.trim().replace(/^['"]|['"]$/g, ''))
-          .filter(Boolean)
+          .filter((x) => x && !deprecatedSet.has(x.toLowerCase()))
         const merged = [...new Set([...curItems, ...REQUIRED_EXCLUDE_CIDRS])]
         lines.splice(i, 1, `${keyIndent}route-exclude-address:`, ...merged.map((c) => `${keyIndent}- ${c}`))
         return lines.join(eol)
       }
-      // 多行列表：找到最后一条列表项的位置并沿用它的缩进
-      let insertAt = i + 1
+      // 多行列表：先移除旧 STUN /32 条目，再补齐缺失条目
+      let listEnd = i + 1
       for (let j = i + 1; j < tunEnd; j++) {
-        const lm = /^(\s+)-\s+/.exec(lines[j])
+        const lm = /^(\s+)-\s+(.+)$/.exec(lines[j])
         if (lm && lm[1].length >= keyIndent.length) {
           itemIndent = lm[1]
-          insertAt = j + 1
+          listEnd = j + 1
         } else if (lines[j].trim() && !/^\s*#/.test(lines[j])) {
           break
         }
       }
-      lines.splice(insertAt, 0, ...missing.map((c) => `${itemIndent}- ${c}`))
+      for (let j = listEnd - 1; j >= i + 1; j--) {
+        const lm = /^(\s+)-\s+(.+)$/.exec(lines[j])
+        if (lm && lm[1].length >= keyIndent.length) {
+          const val = lm[2].replace(/#.*$/, '').trim().replace(/^['"]|['"]$/g, '').toLowerCase()
+          if (deprecatedSet.has(val)) {
+            lines.splice(j, 1)
+            listEnd--
+          }
+        }
+      }
+      const existingNow = new Set(extractTunExcludeCidrs(lines.join(eol)).map((x) => x.toLowerCase()))
+      const missing = REQUIRED_EXCLUDE_CIDRS.filter((c) => !existingNow.has(c.toLowerCase()))
+      if (missing.length) {
+        lines.splice(listEnd, 0, ...missing.map((c) => `${itemIndent}- ${c}`))
+      }
       return lines.join(eol)
     }
   }
 
-  // tun 块里还没有 route-exclude-address：插到 tun 块末尾（注释/空行之前）
-  let insertAt = tunEnd
-  while (insertAt > tunIdx + 1 && !lines[insertAt - 1].trim()) insertAt--
-  // 尽量与 tun 块内已有键同缩进
-  for (let i = tunIdx + 1; i < tunEnd; i++) {
-    const m = /^(\s+)[a-zA-Z0-9_-]+:/.exec(lines[i])
-    if (m) {
-      keyIndent = m[1]
-      break
-    }
+  // tun 块里还没有 route-exclude-address：插到 tun 块末尾（空行之前）
+  if (keyIdx < 0) {
+    let insertAt = tunEnd
+    while (insertAt > tunIdx + 1 && !lines[insertAt - 1].trim()) insertAt--
+    lines.splice(insertAt, 0, `${keyIndent}route-exclude-address:`, ...REQUIRED_EXCLUDE_CIDRS.map((c) => `${keyIndent}- ${c}`))
   }
-  lines.splice(insertAt, 0, `${keyIndent}route-exclude-address:`, ...missing.map((c) => `${keyIndent}- ${c}`))
   return lines.join(eol)
 }
 
@@ -863,6 +910,13 @@ export async function getProxyTunStatus(): Promise<LocalProxyTunStatus> {
     const missingCidrs = REQUIRED_EXCLUDE_CIDRS.filter((c) => !excluded.has(c.toLowerCase()))
     if (missingCidrs.length) {
       issues.push(`TUN 未排除 ${missingCidrs.slice(0, 3).join('、')}${missingCidrs.length > 3 ? ` 等 ${missingCidrs.length} 个网段` : ''}（会导致内网/Tailscale 被劫持或选路异常）`)
+    }
+    const deprecatedStun = DEPRECATED_STUN_EXCLUDE_CIDRS.filter((c) => excluded.has(c.toLowerCase()))
+    if (deprecatedStun.length) {
+      issues.push(`TUN 排除了旧版 STUN IP（${deprecatedStun.join('、')}），会导致 EasyTier STUN 与打洞包端口不一致而被迫走高延迟中转`)
+    }
+    if (!hasEndpointIndependentNat(checkYaml)) {
+      issues.push('TUN 未开启 endpoint-independent-nat（Full-Cone NAT），EasyTier 跨网 P2P 打洞容易失败')
     }
     if (hasStrictRouteEnabled(checkYaml)) {
       issues.push('开启了严格路由（strict-route），容易与 Tailscale 虚拟网卡抢路由')
